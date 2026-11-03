@@ -221,6 +221,73 @@ Future<int> generateTestPigeons({
       return generateCode;
     }
   }
+
+  // Kitchen-sink for the fork-specific `generateJson` emitter: Kotlin-only, with
+  // JSON (de)serialization enabled, so JsonKitchenRoundtripTest can compile and
+  // round-trip the entire type matrix. Other languages are intentionally skipped
+  // here (Swift JSON support is wired separately).
+  final int jsonKitchenCode = await runPigeon(
+    input: './pigeons/json_kitchen.dart',
+    dartPackageName: 'pigeon_integration_tests',
+    suppressVersion: true,
+    kotlinOut:
+        '$outputBase/android/src/main/kotlin/com/example/test_plugin/JsonKitchen.gen.kt',
+    kotlinPackage: 'com.example.test_plugin',
+    kotlinIncludeErrorClass: false,
+    kotlinGenerateJson: true,
+  );
+  if (jsonKitchenCode != 0) {
+    return jsonKitchenCode;
+  }
+
+  // Swift half of the same kitchen-sink, generated into the darwin test plugin
+  // so JsonKitchenRoundtripTests can compile and round-trip the identical type
+  // matrix. Both languages target byte-identical JSON from the one contract.
+  final int jsonKitchenSwiftCode = await runPigeon(
+    input: './pigeons/json_kitchen.dart',
+    dartPackageName: 'pigeon_integration_tests',
+    suppressVersion: true,
+    swiftOut:
+        '$outputBase/darwin/$testPluginName/Sources/$testPluginName/JsonKitchen.gen.swift',
+    swiftIncludeErrorClass: false,
+    swiftGenerateJson: true,
+  );
+  if (jsonKitchenSwiftCode != 0) {
+    return jsonKitchenSwiftCode;
+  }
+
+  // Dart half of the same kitchen-sink, generated into the shared Dart test
+  // code. Its round-trip test (json_kitchen_roundtrip_test.dart) runs as a plain
+  // `flutter test`, no native toolchain required.
+  final int jsonKitchenDartCode = await runPigeon(
+    input: './pigeons/json_kitchen.dart',
+    dartOut: '$sharedDartOutputBase/lib/src/generated/json_kitchen.gen.dart',
+    dartPackageName: 'pigeon_integration_tests',
+    suppressVersion: true,
+    dartGenerateJson: true,
+    dartCopyWith: true,
+  );
+  if (jsonKitchenDartCode != 0) {
+    return jsonKitchenDartCode;
+  }
+
+  // TypeScript half of the same kitchen-sink, generated into the local TS
+  // round-trip harness (platform_tests/typescript_test). Byte-identical JSON
+  // from the one contract; zero runtime deps in the emitted code.
+  final String tsOutputBase = p.join(
+    baseDir,
+    'platform_tests',
+    'typescript_test',
+  );
+  final int jsonKitchenTsCode = await runPigeon(
+    input: './pigeons/json_kitchen.dart',
+    dartPackageName: 'pigeon_integration_tests',
+    suppressVersion: true,
+    typescriptOut: p.join(tsOutputBase, 'gen', 'json_kitchen.gen.ts'),
+  );
+  if (jsonKitchenTsCode != 0) {
+    return jsonKitchenTsCode;
+  }
   return 0;
 }
 
@@ -230,14 +297,19 @@ Future<int> runPigeon({
   String? kotlinPackage,
   String? kotlinErrorClassName,
   bool kotlinIncludeErrorClass = true,
+  bool kotlinGenerateJson = false,
   bool swiftIncludeErrorClass = true,
+  bool swiftGenerateJson = false,
   String? swiftOut,
   String? swiftErrorClassName,
+  String? typescriptOut,
   String? cppHeaderOut,
   String? cppSourceOut,
   String? cppNamespace,
   String? dartOut,
   String? dartTestOut,
+  bool dartGenerateJson = false,
+  bool dartCopyWith = false,
   String? gobjectHeaderOut,
   String? gobjectSourceOut,
   String? gobjectModule,
@@ -289,7 +361,10 @@ Future<int> runPigeon({
       copyrightHeader: copyrightHeader,
       dartOut: dartOut,
       dartTestOut: dartTestOut,
-      dartOptions: const DartOptions(),
+      dartOptions: DartOptions(
+        generateJson: dartGenerateJson,
+        copyWith: dartCopyWith,
+      ),
       cppHeaderOut: cppHeaderOut,
       cppSourceOut: cppSourceOut,
       cppOptions: CppOptions(namespace: cppNamespace),
@@ -304,7 +379,11 @@ Future<int> runPigeon({
         package: kotlinPackage,
         errorClassName: kotlinErrorClassName,
         includeErrorClass: kotlinIncludeErrorClass,
+        generateJson: kotlinGenerateJson,
       ),
+      typescriptOut: typescriptOut,
+      typescriptOptions:
+          typescriptOut == null ? null : const TypeScriptOptions(),
       objcHeaderOut: objcHeaderOut,
       objcSourceOut: objcSourceOut,
       objcOptions: ObjcOptions(
@@ -315,6 +394,7 @@ Future<int> runPigeon({
       swiftOptions: SwiftOptions(
         errorClassName: swiftErrorClassName,
         includeErrorClass: swiftIncludeErrorClass,
+        generateJson: swiftGenerateJson,
       ),
       basePath: basePath,
       dartPackageName: dartPackageName,
