@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import 'package:pigeon/src/ast.dart';
+import 'package:pigeon/src/generator_tools.dart';
 import 'package:pigeon/src/swift/swift_generator.dart';
 import 'package:test/test.dart';
 
@@ -1854,5 +1855,65 @@ void main() {
         'return PigeonError(code: "channel-error", message: "Unable to establish connection on channel: \'\\(channelName)\'.", details: "")',
       ),
     );
+  });
+
+  group('codec overflow', () {
+    String generateOverflowCode({String? accessLevel}) {
+      final List<Enum> enums = List<Enum>.generate(
+        totalCustomCodecKeysAllowed + 1,
+        (int index) => Enum(
+          name: 'Enum$index',
+          members: <EnumMember>[EnumMember(name: 'one')],
+        ),
+      );
+      final Root root = Root(apis: <Api>[], classes: <Class>[], enums: enums);
+      expect(root.requiresOverflowClass, isTrue);
+      final StringBuffer sink = StringBuffer();
+      final InternalSwiftOptions swiftOptions = InternalSwiftOptions(
+        swiftOut: '',
+        accessLevel: accessLevel,
+      );
+      const SwiftGenerator generator = SwiftGenerator();
+      generator.generate(
+        swiftOptions,
+        root,
+        sink,
+        dartPackageName: DEFAULT_PACKAGE_NAME,
+      );
+      return sink.toString();
+    }
+
+    for (final String? accessLevel in <String?>[null, 'public']) {
+      test('overflow struct init is callable from the codec writer '
+          '(accessLevel: $accessLevel)', () {
+        final String code = generateOverflowCode(accessLevel: accessLevel);
+        // The struct itself stays private to the file.
+        expect(code, contains('private struct PigeonInternalCodecOverflow'));
+        // The codec writer (a different type) constructs it, so the init
+        // must not be `private`.
+        expect(code, contains('let wrap = PigeonInternalCodecOverflow(type: '));
+        expect(
+          code,
+          contains(
+            'private struct PigeonInternalCodecOverflow {\n'
+            '  var type: Int\n'
+            '  var wrapped: Any? = nil\n'
+            '\n'
+            '  init(\n'
+            '    type: Int,\n'
+            '    wrapped: Any? = nil\n'
+            '  ) {\n',
+          ),
+        );
+        expect(code, isNot(contains('private init(')));
+        // Members are plain `var`, matching upstream.
+        expect(code, contains('\n  var type: Int\n'));
+        expect(code, contains('\n  var wrapped: Any? = nil\n'));
+        expect(code, isNot(contains('private var type')));
+        expect(code, isNot(contains('private var wrapped')));
+        // An access level must not leak onto members of the private struct.
+        expect(code, isNot(contains('public var type: Int')));
+      });
+    }
   });
 }

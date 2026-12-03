@@ -441,11 +441,16 @@ class SwiftGenerator extends StructuredGenerator<InternalSwiftOptions> {
     bool hashable = true,
     String? accessLevel,
   }) {
-    // Determine the access modifier string
-    // If private is true, use 'private ', otherwise use the accessLevel
+    // Determine the access modifier for the type declaration.
+    // If private is true, use 'private ', otherwise use the accessLevel.
     final String accessModifier = private
         ? 'private '
         : (accessLevel != null ? '$accessLevel ' : '');
+    // Members of a private type get no modifier: the type itself already
+    // limits visibility to the file, and a `private` member (in particular the
+    // init) would be inaccessible to other types in the same file, such as the
+    // codec writer that constructs the codec overflow wrapper.
+    final String memberAccessModifier = private ? '' : accessModifier;
 
     final String extendsString =
         classDefinition.superClass != null
@@ -476,7 +481,7 @@ class SwiftGenerator extends StructuredGenerator<InternalSwiftOptions> {
           field.documentationComments,
           _docCommentSpec,
         );
-        indent.write('${accessModifier}var ');
+        indent.write('${memberAccessModifier}var ');
         _writeClassField(indent, field, addNil: !classDefinition.isSwiftClass);
         indent.newln();
       }
@@ -485,7 +490,11 @@ class SwiftGenerator extends StructuredGenerator<InternalSwiftOptions> {
       // Classes already have this in isSwiftClass, but structs need it too
       if (!classDefinition.isSealed) {
         indent.newln();
-        _writeClassInit(indent, fields.toList(), accessModifier: accessModifier);
+        _writeClassInit(
+          indent,
+          fields.toList(),
+          accessModifier: memberAccessModifier,
+        );
       }
     }, addTrailingNewline: false);
   }

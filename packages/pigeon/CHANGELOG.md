@@ -1,5 +1,8 @@
-## NEXT
+## 26.0.2
 
+* [swift] Fixes codec overflow output not compiling: the private
+  `PigeonInternalCodecOverflow` struct no longer gets a `private` init and
+  `private` members, so the codec writer can construct it.
 * Updates minimum supported SDK version to Flutter 3.29/Dart 3.7.
 
 ## 26.0.1
