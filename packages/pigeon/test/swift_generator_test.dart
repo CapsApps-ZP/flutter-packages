@@ -4,7 +4,8 @@
 
 import 'package:pigeon/pigeon.dart' show TaskQueueType;
 import 'package:pigeon/src/ast.dart';
-import 'package:pigeon/src/generator_tools.dart' show NativeInteropTransport;
+import 'package:pigeon/src/generator_tools.dart'
+    show NativeInteropTransport, totalCustomCodecKeysAllowed;
 import 'package:pigeon/src/swift/swift_generator.dart';
 import 'package:test/test.dart';
 
@@ -2827,6 +2828,351 @@ void main() {
       expect(code, contains('dev.flutter.pigeon.$DEFAULT_PACKAGE_NAME.SecondStreamApi.watch'));
       expect('class MultiStreamsPigeonStreamRegistry'.allMatches(code).length, 1);
       expect('class MultiStreamsPigeonEventSink'.allMatches(code).length, 1);
+    });
+  });
+
+  group('accessLevel (fork)', () {
+    const intType = TypeDeclaration(baseName: 'int', isNullable: false);
+    const voidType = TypeDeclaration.voidDeclaration();
+
+    Root createRoot() {
+      final shape = Class(name: 'Shape', fields: <NamedType>[], isSealed: true);
+      final circle = Class(
+        name: 'Circle',
+        superClassName: 'Shape',
+        superClass: shape,
+        fields: <NamedType>[NamedType(name: 'radius', type: intType)],
+      );
+      shape.children = <Class>[circle];
+
+      AstProxyApi proxyApi(String name, {List<Method> methods = const <Method>[]}) => AstProxyApi(
+        name: name,
+        constructors: <Constructor>[],
+        fields: <ApiField>[],
+        methods: methods,
+      );
+
+      return Root(
+        containsHostApi: true,
+        containsFlutterApi: true,
+        containsProxyApi: true,
+        enums: <Enum>[
+          Enum(
+            name: 'Color',
+            members: <EnumMember>[EnumMember(name: 'red')],
+          ),
+        ],
+        classes: <Class>[
+          Class(
+            name: 'Point',
+            fields: <NamedType>[
+              NamedType(name: 'x', type: intType),
+              NamedType(
+                name: 'label',
+                type: const TypeDeclaration(baseName: 'String', isNullable: true),
+              ),
+            ],
+          ),
+          Class(name: 'Empty', fields: <NamedType>[]),
+          Class(
+            name: 'Reference',
+            isSwiftClass: true,
+            fields: <NamedType>[NamedType(name: 'id', type: intType)],
+          ),
+          shape,
+          circle,
+        ],
+        apis: <Api>[
+          AstHostApi(
+            name: 'Api',
+            methods: <Method>[
+              Method(
+                name: 'doSync',
+                location: ApiLocation.host,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+              Method(
+                name: 'doAsync',
+                location: ApiLocation.host,
+                isAsynchronous: true,
+                parameters: <Parameter>[],
+                returnType: intType,
+              ),
+              Method(
+                name: 'watchCb',
+                location: ApiLocation.host,
+                isStream: true,
+                isAsynchronousCallback: true,
+                parameters: <Parameter>[],
+                returnType: intType,
+              ),
+              Method(
+                name: 'watch',
+                location: ApiLocation.host,
+                isStream: true,
+                parameters: <Parameter>[],
+                returnType: intType,
+              ),
+            ],
+          ),
+          AstFlutterApi(
+            name: 'Callbacks',
+            methods: <Method>[
+              Method(
+                name: 'ping',
+                location: ApiLocation.flutter,
+                isAsynchronous: true,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+              Method(
+                name: 'pingCb',
+                location: ApiLocation.flutter,
+                isAsynchronous: true,
+                isAsynchronousCallback: true,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+            ],
+          ),
+          // Only an API with nothing to implement gets an open delegate class
+          // and a default registrar delegate implementation.
+          proxyApi('Plain'),
+          proxyApi(
+            'Widget',
+            methods: <Method>[
+              Method(
+                name: 'doWork',
+                location: ApiLocation.host,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+              Method(
+                name: 'onEvent',
+                location: ApiLocation.flutter,
+                isRequired: false,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+
+    String generate(Root root, {String? accessLevel}) {
+      final sink = StringBuffer();
+      const SwiftGenerator().generate(
+        InternalSwiftOptions(
+          swiftOut: 'Messages.g.swift',
+          fileSpecificClassNameComponent: 'Messages',
+          accessLevel: accessLevel,
+        ),
+        root,
+        sink,
+        dartPackageName: DEFAULT_PACKAGE_NAME,
+      );
+      return sink.toString();
+    }
+
+    /// Returns the bodies of all declarations whose first line matches [header].
+    List<String> blockBodies(String code, RegExp header) {
+      final List<String> lines = code.split('\n');
+      final bodies = <String>[];
+      for (var start = 0; start < lines.length; start++) {
+        if (!header.hasMatch(lines[start])) {
+          continue;
+        }
+        final String indentation = RegExp('^ *').stringMatch(lines[start])!;
+        final int end = lines.indexOf('$indentation}', start + 1);
+        expect(end, isNot(-1), reason: 'Unterminated block: ${lines[start]}');
+        bodies.add(lines.sublist(start + 1, end).join('\n'));
+      }
+      return bodies;
+    }
+
+    late String code;
+    late String codeOff;
+
+    setUpAll(() {
+      code = generate(createRoot(), accessLevel: 'public');
+      codeOff = generate(createRoot());
+    });
+
+    test('enums, data classes and sealed protocols are public', () {
+      expect(code, contains('public enum Color: Int, CaseIterable'));
+      expect(code, contains('public struct Point'));
+      expect(code, contains('public var x: Int64'));
+      expect(
+        code,
+        contains(
+          '  public init(\n'
+          '    x: Int64,\n'
+          '    label: String? = nil\n'
+          '  ) {\n'
+          '    self.x = x\n'
+          '    self.label = label\n'
+          '  }\n',
+        ),
+      );
+      expect(code, contains('public static func == (lhs: Point, rhs: Point)'));
+      expect(code, contains('public func hash(into hasher: inout Hasher)'));
+      expect(code, contains('public class Reference'));
+      expect(code, contains('public protocol Shape'));
+      expect(code, contains('public struct Circle: Shape'));
+    });
+
+    test('a Swift class gets exactly one init', () {
+      final String body = blockBodies(code, RegExp('^public class Reference')).single;
+      expect('init('.allMatches(body), hasLength(1));
+      expect(body, contains('public init(\n'));
+    });
+
+    test('empty data class gets a public init', () {
+      expect(code, contains('public struct Empty'));
+      expect(
+        blockBodies(code, RegExp('^public struct Empty')).single,
+        contains('public init() {}'),
+      );
+    });
+
+    test('FlutterApi is public and puts public after @MainActor', () {
+      expect(code, contains('public protocol CallbacksProtocol'));
+      expect(code, contains('public class Callbacks: CallbacksProtocol'));
+      expect(code, contains('public init(binaryMessenger: FlutterBinaryMessenger'));
+      expect(code, contains('@MainActor public func ping('));
+      expect(code, isNot(contains('public @MainActor')));
+      expect(code, contains('public func pingCb(completion:'));
+    });
+
+    test('HostApi setup and stream sink are public', () {
+      expect(code, contains('public protocol Api '));
+      expect(code, contains('public class ApiSetup'));
+      expect(code, contains('public static func setUp('));
+      final String sink = blockBodies(
+        code,
+        RegExp(r'^public final class MessagesPigeonEventSink<'),
+      ).single;
+      expect(sink, contains('  public func success('));
+      expect(sink, contains('  public func error('));
+      expect(sink, contains('  public func endOfStream('));
+      expect(sink, contains('  fileprivate init('));
+    });
+
+    test('error class is public', () {
+      final String body = blockBodies(
+        code,
+        RegExp('^public final class PigeonError: Error'),
+      ).single;
+      expect(body, contains('public let code: String'));
+      expect(body, contains('public let message: String?'));
+      expect(body, contains('public let details: Sendable?'));
+      expect(body, contains('public init(code: String'));
+      expect(body, contains('public var localizedDescription: String'));
+    });
+
+    test('ProxyApi declarations are public', () {
+      expect(code, contains('public protocol PigeonApiDelegateWidget'));
+      expect(code, contains('public protocol PigeonApiProtocolWidget'));
+      final String api = blockBodies(code, RegExp('^public final class PigeonApiWidget:')).single;
+      expect(api, contains('  public init(pigeonRegistrar:'));
+      expect(api, contains('  public func onEvent('));
+    });
+
+    test('open ProxyApi delegates are not also public and can be constructed', () {
+      expect(code, isNot(contains(RegExp('public +open|open +public'))));
+      expect(
+        blockBodies(code, RegExp('^open class PigeonApiDelegatePlain ')).single,
+        contains('public init() {}'),
+      );
+    });
+
+    test('ProxyApi registrar and its delegate are public', () {
+      expect(code, contains('public protocol MessagesPigeonProxyApiDelegate'));
+      expect(
+        blockBodies(code, RegExp('^extension MessagesPigeonProxyApiDelegate ')).single,
+        contains('public func pigeonApiPlain('),
+      );
+      final String registrar = blockBodies(
+        code,
+        RegExp('^open class MessagesPigeonProxyApiRegistrar '),
+      ).single;
+      expect(registrar, contains('  public init(binaryMessenger:'));
+      expect(registrar, contains('  public func setUp()'));
+      expect(registrar, contains('  public func tearDown()'));
+    });
+
+    test('internals stay unpublished', () {
+      expect(code, contains(RegExp(r'^class \w*PigeonCodec:', multiLine: true)));
+      expect(
+        code,
+        contains(RegExp('^final class MessagesPigeonInstanceManager ', multiLine: true)),
+      );
+      expect(code, contains(RegExp('^ +static func setUpMessageHandlers', multiLine: true)));
+      expect(code, contains(RegExp('^ +func removeStrongReference', multiLine: true)));
+      expect(code, contains(RegExp('^ +func pigeonNewInstance', multiLine: true)));
+    });
+
+    test('no declaration has a repeated or conflicting modifier', () {
+      expect(
+        code,
+        isNot(
+          contains(RegExp('public +(public|private|fileprivate)|(private|fileprivate) +public')),
+        ),
+      );
+    });
+
+    test('protocol bodies carry no modifiers', () {
+      final List<String> bodies = blockBodies(code, RegExp(r'^\s*(\w+ )*protocol '));
+      expect(bodies, isNotEmpty);
+      for (final body in bodies) {
+        expect(body, isNot(contains(RegExp(r'\b(public|open|init)\b'))));
+      }
+    });
+
+    test('codec overflow struct is untouched', () {
+      final root = Root(
+        apis: <Api>[],
+        classes: <Class>[],
+        enums: List<Enum>.generate(
+          totalCustomCodecKeysAllowed + 1,
+          (int index) => Enum(
+            name: 'Enum$index',
+            members: <EnumMember>[EnumMember(name: 'one')],
+          ),
+        ),
+      );
+      expect(root.requiresOverflowClass, isTrue);
+      final header = RegExp(r'^private struct PigeonInternalCodecOverflow\b');
+      final String body = blockBodies(generate(root, accessLevel: 'public'), header).single;
+      expect(body, isNot(contains('public ')));
+      expect(body, isNot(contains('private ')));
+      expect(body, isNot(contains('init(')));
+      expect(body, blockBodies(generate(root), header).single);
+    });
+
+    test('accessLevel null emits none of the fork modifiers', () {
+      expect(
+        codeOff,
+        isNot(
+          contains(
+            RegExp(
+              r'public (struct|enum|class|final|protocol|static|init(?!\(finalizerDelegate)|func (?!onDeinit))',
+            ),
+          ),
+        ),
+      );
+      expect(codeOff, isNot(contains('@MainActor public')));
+    });
+
+    test('accessLevel null leaves fields and error properties internal', () {
+      // Upstream itself emits `public var description`, `public var
+      // ignoreCallsToDart` and top-level `public let` constants, so those are
+      // excluded; anything else is a leaked fork modifier.
+      expect(codeOff, isNot(contains(RegExp(r'public var (?!description\b|ignoreCallsToDart\b)'))));
+      expect(codeOff, isNot(contains(RegExp(r'^[ \t]+public let ', multiLine: true))));
+      expect(codeOff, contains('  let code: String'));
     });
   });
 }

@@ -36,6 +36,7 @@ class SwiftOptions {
     this.configDirectory,
     this.appleSdkPath,
     this.appleSdkTriple,
+    this.accessLevel,
   });
 
   /// A copyright header that will get prepended to generated code.
@@ -85,6 +86,15 @@ class SwiftOptions {
   /// contains "macosx").
   final String? appleSdkTriple;
 
+  /// The access modifier applied to generated declarations and their members.
+  ///
+  /// Only `'public'` is valid. With it, initializers are written out
+  /// explicitly, because Swift's implicit ones stay internal. If null, the
+  /// generated code uses the Swift default access level.
+  ///
+  /// This is not supported with [useFfi].
+  final String? accessLevel;
+
   /// Creates a [SwiftOptions] from a Map representation where:
   /// `x = SwiftOptions.fromList(x.toMap())`.
   static SwiftOptions fromList(Map<String, Object> map) {
@@ -99,6 +109,7 @@ class SwiftOptions {
       configDirectory: map['configDirectory'] as String?,
       appleSdkPath: map['appleSdkPath'] as String?,
       appleSdkTriple: map['appleSdkTriple'] as String?,
+      accessLevel: map['accessLevel'] as String?,
     );
   }
 
@@ -117,6 +128,7 @@ class SwiftOptions {
       if (configDirectory != null) 'configDirectory': configDirectory!,
       if (appleSdkPath != null) 'appleSdkPath': appleSdkPath!,
       if (appleSdkTriple != null) 'appleSdkTriple': appleSdkTriple!,
+      if (accessLevel != null) 'accessLevel': accessLevel!,
     };
     return result;
   }
@@ -144,6 +156,7 @@ class InternalSwiftOptions extends InternalOptions {
     this.configDirectory,
     this.appleSdkPath,
     this.appleSdkTriple,
+    this.accessLevel,
     this.nativeInteropTransport = NativeInteropTransport.hybrid,
   });
 
@@ -170,6 +183,7 @@ class InternalSwiftOptions extends InternalOptions {
        configDirectory = options.configDirectory,
        appleSdkPath = options.appleSdkPath,
        appleSdkTriple = options.appleSdkTriple,
+       accessLevel = options.accessLevel,
        swiftOut = swiftOut ?? swiftOuts?.firstOrNull ?? '',
        swiftOuts = swiftOuts ?? (swiftOut != null ? <String>[swiftOut] : const <String>[]);
 
@@ -224,6 +238,15 @@ class InternalSwiftOptions extends InternalOptions {
   /// `appleSdkPath`, defaulting to `arm64-apple-ios` (or `x86_64-apple-macosx14.0`
   /// if `appleSdkPath` contains "macosx").
   final String? appleSdkTriple;
+
+  /// The access modifier applied to generated declarations and their members.
+  ///
+  /// Only `'public'` is valid. With it, initializers are written out
+  /// explicitly, because Swift's implicit ones stay internal. If null, the
+  /// generated code uses the Swift default access level.
+  ///
+  /// This is not supported with [useFfi].
+  final String? accessLevel;
 
   /// How native interop moves values between Dart and Swift.
   final NativeInteropTransport nativeInteropTransport;
@@ -376,7 +399,7 @@ class SwiftGenerator extends StructuredGenerator<InternalSwiftOptions> {
     addDocumentationComments(indent, anEnum.documentationComments, _docCommentSpec);
 
     indent.write(
-      '${generatorOptions.useFfi ? '@objc ' : ''}enum ${anEnum.name}: Int, CaseIterable ',
+      '${generatorOptions.useFfi ? '@objc ' : ''}${_publicPrefix(generatorOptions)}enum ${anEnum.name}: Int, CaseIterable ',
     );
     indent.addScoped('{', '}', () {
       enumerate(anEnum.members, (int index, EnumMember member) {
@@ -1436,6 +1459,7 @@ private enum $codec {
     bool useFfiTypedData = false,
     bool hashable = true,
     bool customStringConvertible = true,
+    String publicPrefix = '',
   }) {
     final privateString = private ? 'private ' : '';
     final objcString = useFfi ? '@objc ' : '';
@@ -1463,30 +1487,36 @@ private enum $codec {
     final extendsString = protocols.isEmpty ? '' : ': ${protocols.join(', ')}';
     if (classDefinition.isSwiftClass || useFfi) {
       indent.write(
-        '$privateString${objcString}class ${classDefinition.name}$bridge$extendsString ',
+        '$privateString$objcString${publicPrefix}class ${classDefinition.name}$bridge$extendsString ',
       );
     } else if (classDefinition.isSealed) {
-      indent.write('protocol ${classDefinition.name} ');
+      indent.write('${publicPrefix}protocol ${classDefinition.name} ');
     } else {
-      indent.write('${privateString}struct ${classDefinition.name}$extendsString ');
+      indent.write('$privateString${publicPrefix}struct ${classDefinition.name}$extendsString ');
     }
+
+    // Swift rejects access modifiers on protocol requirements.
+    final memberPrefix = classDefinition.isSealed ? '' : publicPrefix;
 
     indent.addScoped('{', '', () {
       final Iterable<NamedType> fields = getFieldsInSerializationOrder(classDefinition);
 
-      if (classDefinition.isSwiftClass || useFfi) {
+      // The memberwise init of a struct is never public, so it can't be used
+      // from other modules.
+      if (classDefinition.isSwiftClass || useFfi || memberPrefix.isNotEmpty) {
         _writeClassInit(
           indent,
           fields.toList(),
           objcString,
           useFfi: useFfi,
           useFfiTypedData: useFfiTypedData,
+          publicPrefix: memberPrefix,
         );
       }
 
       for (final field in fields) {
         addDocumentationComments(indent, field.documentationComments, _docCommentSpec);
-        indent.write('${objcString}var ');
+        indent.write('$objcString${memberPrefix}var ');
         _writeClassField(
           indent,
           field,
@@ -1595,7 +1625,12 @@ if (wrapped == nil) {
       _docCommentSpec,
       generatorComments: generatedComments,
     );
-    _writeDataClassSignature(indent, classDefinition, useFfiTypedData: generatorOptions.useFfi);
+    _writeDataClassSignature(
+      indent,
+      classDefinition,
+      useFfiTypedData: generatorOptions.useFfi,
+      publicPrefix: _publicPrefix(generatorOptions),
+    );
     indent.writeScoped('', '}', () {
       if (classDefinition.isSealed) {
         return;
@@ -1852,9 +1887,14 @@ if (wrapped == nil) {
     String objc, {
     bool useFfi = false,
     bool useFfiTypedData = false,
+    String publicPrefix = '',
   }) {
+    if (publicPrefix.isNotEmpty && fields.isEmpty) {
+      indent.writeln('${publicPrefix}init() {}');
+      return;
+    }
     final override = useFfi && fields.isEmpty ? 'override ' : '';
-    indent.writeScoped('$objc${override}init(', ')', () {
+    indent.writeScoped('$objc$publicPrefix${override}init(', ')', () {
       for (var i = 0; i < fields.length; i++) {
         indent.write('');
         _writeClassField(indent, fields[i], useFfi: useFfi, useFfiTypedData: useFfiTypedData);
@@ -1919,8 +1959,9 @@ if (wrapped == nil) {
     Class classDefinition, {
     required String dartPackageName,
   }) {
+    final String publicPrefix = _publicPrefix(generatorOptions);
     indent.writeScoped(
-      'static func == (lhs: ${classDefinition.name}, rhs: ${classDefinition.name}) -> Bool {',
+      '${publicPrefix}static func == (lhs: ${classDefinition.name}, rhs: ${classDefinition.name}) -> Bool {',
       '}',
       () {
         indent.writeScoped('if Swift.type(of: lhs) != Swift.type(of: rhs) {', '}', () {
@@ -1947,7 +1988,7 @@ if (wrapped == nil) {
     );
 
     indent.newln();
-    indent.writeScoped('func hash(into hasher: inout Hasher) {', '}', () {
+    indent.writeScoped('${publicPrefix}func hash(into hasher: inout Hasher) {', '}', () {
       indent.writeln('hasher.combine("${classDefinition.name}")');
       final Iterable<NamedType> fields = getFieldsInSerializationOrder(classDefinition);
       for (final field in fields) {
@@ -2064,7 +2105,8 @@ if (wrapped == nil) {
       return;
     }
 
-    indent.addScoped('protocol ${api.name}Protocol {', '}', () {
+    final String publicPrefix = _publicPrefix(generatorOptions);
+    indent.addScoped('${publicPrefix}protocol ${api.name}Protocol {', '}', () {
       for (final Method func in api.methods) {
         addDocumentationComments(indent, func.documentationComments, _docCommentSpec);
         indent.writeln(
@@ -2083,12 +2125,12 @@ if (wrapped == nil) {
       }
     });
 
-    indent.write('class ${api.name}: ${api.name}Protocol ');
+    indent.write('${publicPrefix}class ${api.name}: ${api.name}Protocol ');
     indent.addScoped('{', '}', () {
       indent.writeln('private let binaryMessenger: FlutterBinaryMessenger');
       indent.writeln('private let messageChannelSuffix: String');
       indent.write(
-        'init(binaryMessenger: FlutterBinaryMessenger, messageChannelSuffix: String = "") ',
+        '${publicPrefix}init(binaryMessenger: FlutterBinaryMessenger, messageChannelSuffix: String = "") ',
       );
       indent.addScoped('{', '}', () {
         indent.writeln('self.binaryMessenger = binaryMessenger');
@@ -2113,6 +2155,7 @@ if (wrapped == nil) {
           returnType: func.returnType,
           isAsynchronousCallback: func.isAsynchronousCallback,
           swiftFunction: func.swiftFunction,
+          publicPrefix: publicPrefix,
         );
       }
     });
@@ -2922,7 +2965,8 @@ if (wrapped == nil) {
     );
 
     final protocolConstraint = generatorOptions.useFfi ? ': AnyObject' : '';
-    indent.write('protocol $apiName$protocolConstraint ');
+    final String publicPrefix = _publicPrefix(generatorOptions);
+    indent.write('${publicPrefix}protocol $apiName$protocolConstraint ');
     indent.addScoped('{', '}', () {
       for (final Method method in api.methods) {
         addDocumentationComments(indent, method.documentationComments, _docCommentSpec);
@@ -2950,7 +2994,7 @@ if (wrapped == nil) {
     indent.writeln(
       '$_docCommentPrefix Generated setup class from Pigeon to handle messages through the `binaryMessenger`.',
     );
-    indent.writeScoped('class ${apiName}Setup {', '}', () {
+    indent.writeScoped('${publicPrefix}class ${apiName}Setup {', '}', () {
       if (api.methods.any((Method m) => m.isStream)) {
         indent.writeln(
           'private static let streamRegistry = ${_classNamePrefix}PigeonStreamRegistry()',
@@ -2963,7 +3007,7 @@ if (wrapped == nil) {
         '$_docCommentPrefix Sets up an instance of `$apiName` to handle messages through the `binaryMessenger`.',
       );
       indent.write(
-        'static func setUp(binaryMessenger: FlutterBinaryMessenger, api: $apiName?, messageChannelSuffix: String = "") ',
+        '${publicPrefix}static func setUp(binaryMessenger: FlutterBinaryMessenger, api: $apiName?, messageChannelSuffix: String = "") ',
       );
       indent.addScoped('{', '}', () {
         indent.writeln(
@@ -3320,8 +3364,15 @@ if (wrapped == nil) {
     );
 
     final swiftApiDelegateName = '${hostProxyApiPrefix}Delegate${api.name}';
-    final type = api.hasMethodsRequiringImplementation() ? 'protocol' : 'open class';
+    final String publicPrefix = _publicPrefix(generatorOptions);
+    final bool isProtocol = api.hasMethodsRequiringImplementation();
+    final type = isProtocol ? '${publicPrefix}protocol' : 'open class';
     indent.writeScoped('$type $swiftApiDelegateName {', '}', () {
+      // The implicit init is internal, which prevents other modules from
+      // creating or subclassing an open class.
+      if (!isProtocol && publicPrefix.isNotEmpty) {
+        indent.writeln('${publicPrefix}init() {}');
+      }
       _writeProxyApiConstructorDelegateMethods(
         indent,
         api,
@@ -3348,7 +3399,7 @@ if (wrapped == nil) {
     indent.newln();
 
     final swiftApiProtocolName = '${hostProxyApiPrefix}Protocol${api.name}';
-    indent.writeScoped('protocol $swiftApiProtocolName {', '}', () {
+    indent.writeScoped('${publicPrefix}protocol $swiftApiProtocolName {', '}', () {
       _writeProxyApiFlutterMethods(
         indent,
         api,
@@ -3361,14 +3412,14 @@ if (wrapped == nil) {
     indent.newln();
 
     final swiftApiName = '$hostProxyApiPrefix${api.name}';
-    indent.writeScoped('final class $swiftApiName: $swiftApiProtocolName  {', '}', () {
+    indent.writeScoped('${publicPrefix}final class $swiftApiName: $swiftApiProtocolName  {', '}', () {
       indent.writeln('unowned let pigeonRegistrar: ${proxyApiRegistrarName(generatorOptions)}');
       indent.writeln('let pigeonDelegate: $swiftApiDelegateName');
 
       _writeProxyApiInheritedApiMethods(indent, api);
 
       indent.writeScoped(
-        'init(pigeonRegistrar: ${proxyApiRegistrarName(generatorOptions)}, delegate: $swiftApiDelegateName) {',
+        '${publicPrefix}init(pigeonRegistrar: ${proxyApiRegistrarName(generatorOptions)}, delegate: $swiftApiDelegateName) {',
         '}',
         () {
           indent.writeln('self.pigeonRegistrar = pigeonRegistrar');
@@ -3885,7 +3936,7 @@ enum ${_classNamePrefix}PigeonInternalNumberType: Int {
     _writePigeonInternal(generatorOptions, root, indent);
     _writeNilOrValue(indent);
     if (!generatorOptions.useFfi && root.containsHostStream) {
-      _writeChannelStreamUtilities(root, indent);
+      _writeChannelStreamUtilities(generatorOptions, root, indent);
     }
     if (_needsEngineKeys(generatorOptions, root)) {
       _writePigeonEngineKeys(indent);
@@ -3983,6 +4034,7 @@ fileprivate enum PigeonEngineKeys {
     bool isAsynchronous = true,
     bool isAsynchronousCallback = false,
     required String? swiftFunction,
+    String publicPrefix = '',
   }) {
     final String methodSignature = _getMethodSignature(
       name: name,
@@ -3994,6 +4046,7 @@ fileprivate enum PigeonEngineKeys {
       isMainActor: isAsynchronous && !isAsynchronousCallback,
       swiftFunction: swiftFunction,
       getParameterName: _getSafeArgumentName,
+      publicPrefix: publicPrefix,
     );
 
     indent.writeScoped('$methodSignature {', '}', () {
@@ -4104,7 +4157,12 @@ fileprivate enum PigeonEngineKeys {
     }
   }
 
-  void _writeChannelStreamUtilities(Root root, Indent indent) {
+  void _writeChannelStreamUtilities(
+    InternalSwiftOptions generatorOptions,
+    Root root,
+    Indent indent,
+  ) {
+    final String publicPrefix = _publicPrefix(generatorOptions);
     final String prefix = _classNamePrefix;
     final bool hasCallbackStreams = root.apis.whereType<AstHostApi>().any(
       (AstHostApi api) =>
@@ -4528,7 +4586,7 @@ private func listenCallback<Element>(
       indent.newln();
       indent.format('''
 /// Sink passed to `@asyncCallback` stream methods to emit typed events, errors, or completion.
-final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
+${publicPrefix}final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
   private let subscriptionId: Int64
   private let lock = NSLock()
   private var channelBox: ${prefix}PigeonChannelBox?
@@ -4566,7 +4624,7 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
     }
   }
 
-  func success(_ value: ReturnType) {
+  ${publicPrefix}func success(_ value: ReturnType) {
     let currentBox = lock.withLock { () -> ${prefix}PigeonChannelBox? in
       guard !terminated else { return nil }
       return channelBox
@@ -4574,13 +4632,13 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
     currentBox?.send([subscriptionId, ${prefix}PigeonStreamRegistry.dataFrameKind, value])
   }
 
-  func error(code: String, message: String? = nil, details: Any? = nil) {
+  ${publicPrefix}func error(code: String, message: String? = nil, details: Any? = nil) {
     terminate(frame: [
       subscriptionId, ${prefix}PigeonStreamRegistry.errorFrameKind, code, message, details,
     ])
   }
 
-  func endOfStream() {
+  ${publicPrefix}func endOfStream() {
     terminate(frame: [subscriptionId, ${prefix}PigeonStreamRegistry.doneFrameKind])
   }
 
@@ -4840,7 +4898,8 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
   }) {
     final delegateName =
         '${generatorOptions.fileSpecificClassNameComponent ?? ''}${proxyApiClassNamePrefix}ProxyApiDelegate';
-    indent.writeScoped('protocol $delegateName {', '}', () {
+    final String publicPrefix = _publicPrefix(generatorOptions);
+    indent.writeScoped('${publicPrefix}protocol $delegateName {', '}', () {
       for (final api in allProxyApis) {
         final hostApiName = '$hostProxyApiPrefix${api.name}';
         addDocumentationComments(indent, <String>[
@@ -4866,7 +4925,7 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
           final hostApiName = '$hostProxyApiPrefix${api.name}';
           final swiftApiDelegateName = '${hostProxyApiPrefix}Delegate${api.name}';
           indent.format('''
-            func pigeonApi${api.name}(_ registrar: ${proxyApiRegistrarName(generatorOptions)}) -> $hostApiName {
+            ${publicPrefix}func pigeonApi${api.name}(_ registrar: ${proxyApiRegistrarName(generatorOptions)}) -> $hostApiName {
               return $hostApiName(pigeonRegistrar: registrar, delegate: $swiftApiDelegateName())
             }''');
         }
@@ -4915,7 +4974,7 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
       indent.newln();
 
       indent.format('''
-        init(binaryMessenger: FlutterBinaryMessenger, apiDelegate: $delegateName) {
+        ${publicPrefix}init(binaryMessenger: FlutterBinaryMessenger, apiDelegate: $delegateName) {
           self.binaryMessenger = binaryMessenger
           self.apiDelegate = apiDelegate
           self.instanceManager = ${swiftInstanceManagerClassName(generatorOptions)}(
@@ -4924,7 +4983,7 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
         }''');
       indent.newln();
 
-      indent.writeScoped('func setUp() {', '}', () {
+      indent.writeScoped('${publicPrefix}func setUp() {', '}', () {
         indent.writeln(
           '$instanceManagerApiName.setUpMessageHandlers(binaryMessenger: binaryMessenger, instanceManager: instanceManager)',
         );
@@ -4937,7 +4996,7 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
         }
       });
 
-      indent.writeScoped('func tearDown() {', '}', () {
+      indent.writeScoped('${publicPrefix}func tearDown() {', '}', () {
         indent.writeln(
           '$instanceManagerApiName.setUpMessageHandlers(binaryMessenger: binaryMessenger, instanceManager: nil)',
         );
@@ -5491,6 +5550,7 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
         isAsynchronousCallback: true,
         errorTypeName: _getErrorClassName(generatorOptions),
         getParameterName: _getSafeArgumentName,
+        publicPrefix: writeBody ? _publicPrefix(generatorOptions) : '',
       );
 
       indent.write(methodSignature);
@@ -5549,13 +5609,14 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
 
   void _writePigeonError(InternalSwiftOptions generatorOptions, Indent indent) {
     final objc = generatorOptions.useFfi ? '@objc ' : '';
+    final String publicPrefix = _publicPrefix(generatorOptions);
     indent.newln();
     indent.writeln('/// Error class for passing custom error details to Dart side.');
     indent.writeScoped(
-      '${objc}final class ${_getErrorClassName(generatorOptions)}: ${generatorOptions.useFfi ? 'NSObject, ' : ''}Error {',
+      '$objc${publicPrefix}final class ${_getErrorClassName(generatorOptions)}: ${generatorOptions.useFfi ? 'NSObject, ' : ''}Error {',
       '}',
       () {
-        final declaration = generatorOptions.useFfi ? '${objc}var' : 'let';
+        final declaration = generatorOptions.useFfi ? '${objc}var' : '${publicPrefix}let';
         indent.writeln('$declaration code: String${generatorOptions.useFfi ? '?' : ''}');
         indent.writeln('$declaration message: String?');
         indent.writeln('$declaration details: ${generatorOptions.useFfi ? 'String' : 'Sendable'}?');
@@ -5565,7 +5626,7 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
         }
         indent.newln();
         indent.writeScoped(
-          '${objc}init(code: String${generatorOptions.useFfi ? '?' : ''}, message: String?, details: ${generatorOptions.useFfi ? 'String' : 'Sendable'}?) {',
+          '$objc${publicPrefix}init(code: String${generatorOptions.useFfi ? '?' : ''}, message: String?, details: ${generatorOptions.useFfi ? 'String' : 'Sendable'}?) {',
           '}',
           () {
             indent.writeln('self.code = code');
@@ -5574,7 +5635,7 @@ final class ${prefix}PigeonEventSink<ReturnType>: @unchecked Sendable {
           },
         );
         indent.newln();
-        indent.writeScoped('var localizedDescription: String {', '}', () {
+        indent.writeScoped('${publicPrefix}var localizedDescription: String {', '}', () {
           indent.writeScoped('return', '', () {
             indent.writeln(
               '"${_getErrorClassName(generatorOptions)}(code: \\(code${generatorOptions.useFfi ? ' ?? "<nil>"' : ''}), message: \\(message ?? "<nil>"), details: \\(details ?? "<nil>"))"',
@@ -5706,6 +5767,13 @@ String? _tryGetUnsupportedPlatformsCondition(Iterable<TypeDeclaration> types) {
 String _getMessageCodecName(InternalSwiftOptions options) {
   return toUpperCamelCase('${options.fileSpecificClassNameComponent}PigeonCodec');
 }
+
+/// The modifier for declarations that other Swift modules need to access.
+///
+/// It must follow any attributes and must not be used inside a `protocol` body,
+/// on `open` declarations, or on `private` types and their members.
+String _publicPrefix(InternalSwiftOptions options) =>
+    options.accessLevel == 'public' ? 'public ' : '';
 
 String _getErrorClassName(InternalSwiftOptions generatorOptions) {
   return generatorOptions.errorClassName ?? 'PigeonError';
@@ -5920,6 +5988,7 @@ String _getMethodSignature({
   bool ffiBridgeApi = false,
   _SwiftFunctionComponents? components,
   String Function(int index, NamedType argument) getParameterName = _getArgumentName,
+  String publicPrefix = '',
 }) {
   components ??= _SwiftFunctionComponents(
     name: name,
@@ -5982,25 +6051,25 @@ String _getMethodSignature({
     if (isAsynchronousCallback) {
       final sinkParam = 'sink: ${classNamePrefix}PigeonEventSink<$returnTypeString>';
       final params = parameters.isEmpty ? sinkParam : '$parameterSignature, $sinkParam';
-      return 'func $methodName($params) -> (() -> Void)?';
+      return '${publicPrefix}func $methodName($params) -> (() -> Void)?';
     }
-    return 'func ${components.name}($parameterSignature) -> AsyncThrowingStream<$returnTypeString, Error>';
+    return '${publicPrefix}func ${components.name}($parameterSignature) -> AsyncThrowingStream<$returnTypeString, Error>';
   }
 
   if (isAsynchronous && !isAsynchronousCallback) {
     final mainActorPrefix = isMainActor ? '@MainActor ' : '';
     final returnTypeSuffix = returnType.isVoid ? '' : ' -> $returnTypeString';
-    return '${mainActorPrefix}func ${components.name}($parameterSignature) async throws$returnTypeSuffix';
+    return '$mainActorPrefix${publicPrefix}func ${components.name}($parameterSignature) async throws$returnTypeSuffix';
   }
 
   if (isAsynchronous) {
     final completion = 'completion: @escaping (Result<$returnTypeString, $errorTypeName>) -> Void';
     final params = parameters.isEmpty ? completion : '$parameterSignature, $completion';
-    return 'func $methodName($params)';
+    return '${publicPrefix}func $methodName($params)';
   }
 
   final returnTypeSuffix = returnType.isVoid ? '' : ' -> $returnTypeString';
-  return 'func $methodName($parameterSignature) throws$returnTypeSuffix';
+  return '${publicPrefix}func $methodName($parameterSignature) throws$returnTypeSuffix';
 }
 
 /// A class that represents a Swift function argument.

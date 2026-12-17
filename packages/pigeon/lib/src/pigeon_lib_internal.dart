@@ -805,6 +805,20 @@ class SwiftGeneratorAdapter implements GeneratorAdapter {
         }
       }
     }
+    final String? accessLevel = options.swiftOptions?.accessLevel;
+    if (accessLevel != null && accessLevel != 'public') {
+      errors.add(
+        Error(message: "SwiftOptions.accessLevel must be 'public' or null, got '$accessLevel'."),
+      );
+    }
+    if (accessLevel != null && (options.swiftOptions?.useFfi ?? false)) {
+      errors.add(
+        Error(
+          message:
+              'SwiftOptions.accessLevel is not supported with Swift FFI (`SwiftOptions.useFfi`).',
+        ),
+      );
+    }
     if (options.swiftOptions?.useFfi ?? false) {
       _errorOnTaskQueueInNativeInterop(errors, 'Swift FFI', root);
       _errorOnSwiftFfiUnsupportedFeatures(errors, options.swiftOptions!, root);

@@ -4016,4 +4016,95 @@ abstract class Api {
       },
     );
   });
+
+  group('accessLevel (fork)', () {
+    const source = '''
+@HostApi()
+abstract class Api {
+  void doSomething();
+}
+''';
+
+    List<String> validateMessages(SwiftOptions swiftOptions) {
+      final ParseResults results = parseSource(source);
+      expect(results.errors, isEmpty);
+      final InternalPigeonOptions options = InternalPigeonOptions.fromPigeonOptions(
+        PigeonOptions(
+          dartOut: 'lib/messages.g.dart',
+          swiftOut: 'darwin/Messages.g.swift',
+          swiftOptions: swiftOptions,
+        ),
+      );
+      return const SwiftGeneratorAdapter()
+          .validate(options, results.root)
+          .map((Error e) => e.message)
+          .toList();
+    }
+
+    test('accessLevel round-trips through toMap/fromList', () {
+      final SwiftOptions opts = SwiftOptions.fromList(
+        const SwiftOptions(accessLevel: 'public').toMap(),
+      );
+      expect(opts.accessLevel, 'public');
+    });
+
+    test('accessLevel survives merge and InternalSwiftOptions', () {
+      final SwiftOptions merged = const SwiftOptions().merge(
+        const SwiftOptions(accessLevel: 'public'),
+      );
+      expect(merged.accessLevel, 'public');
+      expect(
+        InternalSwiftOptions.fromSwiftOptions(merged, swiftOut: 'a.swift').accessLevel,
+        'public',
+      );
+    });
+
+    for (final level in <String>['private', 'internal']) {
+      test("accessLevel '$level' is a validation error", () {
+        expect(validateMessages(SwiftOptions(accessLevel: level)), <String>[
+          "SwiftOptions.accessLevel must be 'public' or null, got '$level'.",
+        ]);
+      });
+    }
+
+    test('accessLevel with useFfi is a validation error', () {
+      expect(
+        validateMessages(const SwiftOptions(accessLevel: 'public', useFfi: true)),
+        contains(
+          'SwiftOptions.accessLevel is not supported with Swift FFI (`SwiftOptions.useFfi`).',
+        ),
+      );
+    });
+
+    test('accessLevel public produces no fork errors', () {
+      expect(validateMessages(const SwiftOptions(accessLevel: 'public')), isEmpty);
+    });
+
+    test('accessLevel null produces no fork errors', () {
+      expect(validateMessages(const SwiftOptions()), isEmpty);
+    });
+
+    test('accessLevel from @ConfigurePigeon fails generation when invalid', () async {
+      await withTempFileAsync('foo.dart', (File input) async {
+        input.writeAsStringSync('''
+@ConfigurePigeon(PigeonOptions(swiftOptions: SwiftOptions(accessLevel: 'private')))
+$source''');
+        final errorBuffer = StringBuffer();
+        final int result = await Pigeon.runWithOptions(
+          PigeonOptions(
+            input: input.path,
+            swiftOut: path.join(input.parent.path, 'Foo.swift'),
+            dartOut: path.join(input.parent.path, 'foo_out.dart'),
+            dartPackageName: 'foo_package',
+          ),
+          errorSink: errorBuffer,
+        );
+        expect(result, isNot(0));
+        expect(
+          errorBuffer.toString(),
+          contains("SwiftOptions.accessLevel must be 'public' or null, got 'private'."),
+        );
+      });
+    });
+  });
 }
