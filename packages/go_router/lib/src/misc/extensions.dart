@@ -10,8 +10,6 @@ import '../router.dart';
 /// context.go('/');
 extension GoRouterHelper on BuildContext {
   /// Get a location from route name and parameters.
-  ///
-  /// This method can't be called during redirects.
   String namedLocation(
     String name, {
     Map<String, String> pathParameters = const <String, String>{},
@@ -25,8 +23,7 @@ extension GoRouterHelper on BuildContext {
   );
 
   /// Navigate to a location.
-  void go(String location, {Object? extra}) =>
-      GoRouter.of(this).go(location, extra: extra);
+  void go(String location, {Object? extra}) => GoRouter.of(this).go(location, extra: extra);
 
   /// Navigate to a named route.
   void goNamed(

@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_graphics_compiler/src/svg/parsers.dart';
+import 'package:vector_graphics_compiler/src/util.dart';
 import 'package:vector_graphics_compiler/vector_graphics_compiler.dart';
 import 'package:vector_math/vector_math_64.dart';
 
@@ -19,24 +20,36 @@ void main() {
 
     expect(AffineMatrix.identity.scaled(2.0).scaleStrokeWidth(1), 2);
     expect(AffineMatrix.identity.scaled(2.0).scaleStrokeWidth(2), 4);
-    expect(
-      AffineMatrix.identity.scaled(2.0).rotated(1.2).scaleStrokeWidth(1),
-      2,
-    );
-    expect(
-      AffineMatrix.identity.scaled(2.0).rotated(1.2).scaleStrokeWidth(2),
-      4,
-    );
+    expect(AffineMatrix.identity.scaled(2.0).rotated(1.2).scaleStrokeWidth(1), 2);
+    expect(AffineMatrix.identity.scaled(2.0).rotated(1.2).scaleStrokeWidth(2), 4);
 
     expect(AffineMatrix.identity.scaled(2.0, 1.0).scaleStrokeWidth(1), 1.5);
     expect(AffineMatrix.identity.scaled(2.0, 1.0).scaleStrokeWidth(2), 3);
+    expect(AffineMatrix.identity.scaled(2.0, 1.0).rotated(1.2).scaleStrokeWidth(1), 1.5);
+    expect(AffineMatrix.identity.scaled(2.0, 1.0).rotated(1.2).scaleStrokeWidth(2), 3);
+
+    expect(AffineMatrix.identity.scaled(2.0).scaleStrokeWidth(null), 2);
+    expect(AffineMatrix.identity.scaled(0.25).scaleStrokeWidth(null), 0.25);
+    expect(AffineMatrix.identity.scaled(2.0, 1.0).scaleStrokeWidth(null), 1.5);
+    expect(AffineMatrix.identity.rotated(1.2).scaleStrokeWidth(null), null);
+    expect(AffineMatrix.identity.rotated(radians(10)).scaleStrokeWidth(2), 2);
+
+    final double skewScale = (1 + math.sqrt(1 + math.pow(math.tan(radians(30)), 2))) / 2;
     expect(
-      AffineMatrix.identity.scaled(2.0, 1.0).rotated(1.2).scaleStrokeWidth(1),
-      1.5,
+      AffineMatrix.identity.xSkewed(radians(30)).scaleStrokeWidth(null),
+      closeTo(skewScale, precisionErrorTolerance),
     );
     expect(
-      AffineMatrix.identity.scaled(2.0, 1.0).rotated(1.2).scaleStrokeWidth(2),
-      3,
+      AffineMatrix.identity.xSkewed(radians(30)).scaleStrokeWidth(2),
+      closeTo(2 * skewScale, precisionErrorTolerance),
+    );
+    expect(
+      AffineMatrix.identity.ySkewed(radians(30)).scaleStrokeWidth(null),
+      closeTo(skewScale, precisionErrorTolerance),
+    );
+    expect(
+      AffineMatrix.identity.ySkewed(radians(30)).scaleStrokeWidth(2),
+      closeTo(2 * skewScale, precisionErrorTolerance),
     );
   });
 
@@ -45,11 +58,7 @@ void main() {
     final AffineMatrix mat = parseTransform('rotate(-1 4 -12) scale(2)')!;
     expect(
       mat,
-      AffineMatrix.identity
-          .translated(4, -12)
-          .rotated(radians(-1))
-          .translated(-4, 12)
-          .scaled(2),
+      AffineMatrix.identity.translated(4, -12).rotated(radians(-1)).translated(-4, 12).scaled(2),
     );
   });
 
@@ -58,38 +67,32 @@ void main() {
   });
 
   test('Multiply', () {
-    const AffineMatrix matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
-    const AffineMatrix matrix2 = AffineMatrix(7, 8, 9, 10, 11, 12);
+    const matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
+    const matrix2 = AffineMatrix(7, 8, 9, 10, 11, 12);
 
-    final Matrix4 matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4());
-    final Matrix4 matrix4_2 = Matrix4.fromFloat64List(matrix2.toMatrix4());
-    expect(
-      matrix1.multiplied(matrix2).toMatrix4(),
-      matrix4_1.multiplied(matrix4_2).storage,
-    );
+    final matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4());
+    final matrix4_2 = Matrix4.fromFloat64List(matrix2.toMatrix4());
+    expect(matrix1.multiplied(matrix2).toMatrix4(), matrix4_1.multiplied(matrix4_2).storage);
   });
 
   test('Scale', () {
-    const AffineMatrix matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
+    const matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
 
-    final Matrix4 matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4());
-    expect(
-      matrix1.scaled(2, 3).toMatrix4(),
-      matrix4_1.scaled(2.0, 3.0).storage,
-    );
+    final matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4());
+    expect(matrix1.scaled(2, 3).toMatrix4(), matrix4_1.scaledByDouble(2, 3, 2, 1).storage);
 
-    expect(matrix1.scaled(2).toMatrix4(), matrix4_1.scaled(2.0, 2.0).storage);
+    expect(matrix1.scaled(2).toMatrix4(), matrix4_1.scaledByDouble(2, 2, 2, 1).storage);
   });
 
   test('Scale and multiply', () {
-    const AffineMatrix matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
-    const AffineMatrix matrix2 = AffineMatrix(7, 8, 9, 10, 11, 12);
+    const matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
+    const matrix2 = AffineMatrix(7, 8, 9, 10, 11, 12);
 
-    final Matrix4 matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4());
-    final Matrix4 matrix4_2 = Matrix4.fromFloat64List(matrix2.toMatrix4());
+    final matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4());
+    final matrix4_2 = Matrix4.fromFloat64List(matrix2.toMatrix4());
     expect(
       matrix1.scaled(2, 3).multiplied(matrix2).toMatrix4(),
-      matrix4_1.scaled(2.0, 3.0).multiplied(matrix4_2).storage,
+      matrix4_1.scaledByDouble(2, 3, 2, 1).multiplied(matrix4_2).storage,
     );
   });
 
@@ -101,24 +104,23 @@ void main() {
   });
 
   test('Translate', () {
-    const AffineMatrix matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
+    const matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
 
-    final Matrix4 matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4());
-    matrix4_1.translate(2.0, 3.0);
+    final matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4());
+    matrix4_1.translateByDouble(2, 3, 0, 1);
     expect(matrix1.translated(2, 3).toMatrix4(), matrix4_1.storage);
   });
 
   test('Rotate', () {
-    const AffineMatrix matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
+    const matrix1 = AffineMatrix(2, 2, 3, 4, 5, 6);
 
-    final Matrix4 matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4())
-      ..rotateZ(31.0);
+    final matrix4_1 = Matrix4.fromFloat64List(matrix1.toMatrix4())..rotateZ(31.0);
     expect(matrix1.rotated(31).toMatrix4(), matrix4_1.storage);
   });
 
   test('transformRect', () {
-    const double epsillon = .0000001;
-    const Rect rectangle20x20 = Rect.fromLTRB(10, 20, 30, 40);
+    const epsilon = .0000001;
+    const rectangle20x20 = Rect.fromLTRB(10, 20, 30, 40);
 
     // Identity
     expect(AffineMatrix.identity.transformRect(rectangle20x20), rectangle20x20);
@@ -133,15 +135,13 @@ void main() {
     final Rect rotatedRect = AffineMatrix.identity
         .rotated(math.pi / 2.0)
         .transformRect(rectangle20x20);
-    expect(rotatedRect.left + 40, lessThan(epsillon));
-    expect(rotatedRect.top - 10, lessThan(epsillon));
-    expect(rotatedRect.right + 20, lessThan(epsillon));
-    expect(rotatedRect.bottom - 30, lessThan(epsillon));
+    expect(rotatedRect.left + 40, lessThan(epsilon));
+    expect(rotatedRect.top - 10, lessThan(epsilon));
+    expect(rotatedRect.right + 20, lessThan(epsilon));
+    expect(rotatedRect.bottom - 30, lessThan(epsilon));
 
     // Translation
-    final Rect shiftedRect = AffineMatrix.identity
-        .translated(10, 20)
-        .transformRect(rectangle20x20);
+    final Rect shiftedRect = AffineMatrix.identity.translated(10, 20).transformRect(rectangle20x20);
 
     expect(shiftedRect.left, rectangle20x20.left + 10);
     expect(shiftedRect.top, rectangle20x20.top + 20);
@@ -151,7 +151,7 @@ void main() {
 
   test('== and hashCode account for hidden field', () {
     const AffineMatrix matrixA = AffineMatrix.identity;
-    const AffineMatrix matrixB = AffineMatrix(1, 0, 0, 1, 0, 0, 0);
+    const matrixB = AffineMatrix(1, 0, 0, 1, 0, 0, 0);
 
     expect(matrixA != matrixB, true);
     expect(matrixA.hashCode != matrixB.hashCode, true);

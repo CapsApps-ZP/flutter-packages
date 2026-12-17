@@ -5,16 +5,14 @@
 // ignore_for_file: avoid_print
 
 import 'dart:io';
-import 'dart:mirrors';
 
-import 'package:analyzer/dart/analysis/analysis_context.dart'
-    show AnalysisContext;
+import 'package:analyzer/dart/analysis/analysis_context.dart' show AnalysisContext;
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart'
     show AnalysisContextCollection;
 import 'package:analyzer/dart/analysis/results.dart' show ParsedUnitResult;
 import 'package:analyzer/dart/analysis/session.dart' show AnalysisSession;
 import 'package:analyzer/dart/ast/ast.dart' as dart_ast;
-import 'package:analyzer/error/error.dart' show AnalysisError;
+import 'package:analyzer/diagnostic/diagnostic.dart' show Diagnostic;
 import 'package:args/args.dart';
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as path;
@@ -22,8 +20,8 @@ import 'package:path/path.dart' as path;
 import 'ast.dart';
 import 'cpp/cpp_generator.dart';
 import 'dart/dart_generator.dart';
-import 'generator_tools.dart';
 import 'generator_tools.dart' as generator_tools;
+import 'generator_tools.dart';
 import 'gobject/gobject_generator.dart';
 import 'java/java_generator.dart';
 import 'kotlin/kotlin_generator.dart';
@@ -35,7 +33,8 @@ import 'types/task_queue.dart';
 export 'types/task_queue.dart' show TaskQueueType;
 
 class _Asynchronous {
-  const _Asynchronous();
+  const _Asynchronous({this.useCallback = false});
+  final bool useCallback;
 }
 
 class _Attached {
@@ -46,8 +45,13 @@ class _Static {
   const _Static();
 }
 
-/// Metadata to annotate a Api method as asynchronous
+/// Metadata to annotate an Api method as asynchronous using native coroutines/async-await.
 const Object async = _Asynchronous();
+
+/// Metadata to annotate an Api method as asynchronous using callback-based completions,
+/// or (on `Stream<T>` `@HostApi` methods) using a callback-based event sink and cleanup handle
+/// (invoked on Dart cancel, API teardown, `endOfStream`, or `error`).
+const Object asyncCallback = _Asynchronous(useCallback: true);
 
 /// Metadata to annotate the field of a ProxyApi as an Attached Field.
 ///
@@ -88,15 +92,23 @@ class ConfigurePigeon {
   final PigeonOptions options;
 }
 
-/// Metadata to annotate a Pigeon API implemented by the host-platform.
+/// Metadata to annotate a pigeon API implemented by the host-platform.
 ///
 /// The abstract class with this annotation groups a collection of Dart↔host
 /// interop methods. These methods are invoked by Dart and are received by a
 /// host-platform (such as in Android or iOS) by a class implementing the
 /// generated host-platform interface.
+///
+/// Methods on a [HostApi] can return synchronous/asynchronous values (exposed
+/// as `Future`s in Dart) or `Stream<T>` (supported on the platform-channel
+/// Dart, Kotlin, and Swift generators—not Native Interop `useFfi`/`useJni`—
+/// generating `Flow<T>` in Kotlin and `AsyncThrowingStream<T, Error>` in Swift,
+/// or an event sink when annotated with [asyncCallback]).
 class HostApi {
   /// Parametric constructor for [HostApi].
-  const HostApi({this.dartHostTestHandler});
+  const HostApi({
+    @Deprecated('Mock/fake the generated Dart API instead.') this.dartHostTestHandler,
+  });
 
   /// The name of an interface generated for tests. Implement this
   /// interface and invoke `[name of this handler].setup` to receive
@@ -107,14 +119,17 @@ class HostApi {
   /// to specify where to generate the test file.
   ///
   /// Prefer to use a mock of the real [HostApi] with a mocking library for unit
-  /// tests.  Generating this Dart handler is sometimes useful in integration
+  /// tests. Generating this Dart handler is sometimes useful in integration
   /// testing.
   ///
+  /// `Stream<T>` methods are omitted from the generated test handler.
+  ///
   /// Defaults to `null` in which case no handler will be generated.
+  @Deprecated('Mock/fake the generated Dart API instead.')
   final String? dartHostTestHandler;
 }
 
-/// Metadata to annotate a Pigeon API implemented by Flutter.
+/// Metadata to annotate a pigeon API implemented by Flutter.
 ///
 /// The abstract class with this annotation groups a collection of Dart↔host
 /// interop methods. These methods are invoked by the host-platform (such as in
@@ -169,24 +184,6 @@ class ProxyApi {
   final KotlinProxyApiOptions? kotlinOptions;
 }
 
-/// Metadata to annotate a pigeon API that contains event channels.
-///
-/// This class is a tool to designate a set of event channel methods,
-/// the class itself will not be generated.
-///
-/// All methods contained within the class will return a `Stream` of the
-/// defined return type of the method definition.
-class EventChannelApi {
-  /// Constructor.
-  const EventChannelApi({this.kotlinOptions, this.swiftOptions});
-
-  /// Options for Kotlin generated code for Event Channels.
-  final KotlinEventChannelOptions? kotlinOptions;
-
-  /// Options for Swift generated code for Event Channels.
-  final SwiftEventChannelOptions? swiftOptions;
-}
-
 /// Metadata to annotation methods to control the selector used for objc output.
 /// The number of components in the provided selector must match the number of
 /// arguments in the annotated method.
@@ -221,6 +218,8 @@ class SwiftClass {
 }
 
 /// Metadata annotation to control how handlers are dispatched for HostApi's.
+///
+/// Not supported on `Stream<T>` methods or with Native Interop (FFI/JNI).
 /// Note that the TaskQueue API might not be available on the target version of
 /// Flutter, see also:
 /// https://docs.flutter.dev/development/platform-integration/platform-channels.
@@ -232,13 +231,15 @@ class TaskQueue {
   final TaskQueueType type;
 }
 
-/// Options used when configuring Pigeon.
+/// Options used when configuring pigeon.
 class PigeonOptions {
   /// Creates a instance of PigeonOptions
   const PigeonOptions({
     this.input,
+    this.appDirectory,
+    this.configDirectory,
     this.dartOut,
-    this.dartTestOut,
+    @Deprecated('Mock/fake the generated Dart API instead.') this.dartTestOut,
     this.objcHeaderOut,
     this.objcSourceOut,
     this.objcOptions,
@@ -259,16 +260,26 @@ class PigeonOptions {
     this.astOut,
     this.debugGenerators,
     this.basePath,
-    String? dartPackageName,
-  }) : _dartPackageName = dartPackageName;
+    this.fileSpecificClassNameComponent,
+    this._dartPackageName,
+    this.ignoreLints = true,
+    this.nativeInteropTransport,
+  });
 
   /// Path to the file which will be processed.
   final String? input;
+
+  /// The directory that the app exists in, this is required for JNI and FFI APIs.
+  final String? appDirectory;
+
+  /// The directory where generated configuration files for native interop tooling (such as JNIgen and FFIgen) will be written.
+  final String? configDirectory;
 
   /// Path to the Dart file that will be generated.
   final String? dartOut;
 
   /// Path to the Dart file that will be generated for test support classes.
+  @Deprecated('Mock/fake the generated Dart API instead.')
   final String? dartTestOut;
 
   /// Path to the ".h" Objective-C file will be generated.
@@ -286,8 +297,23 @@ class PigeonOptions {
   /// Options that control how Java will be generated.
   final JavaOptions? javaOptions;
 
-  /// Path to the swift file that will be generated.
-  final String? swiftOut;
+  /// Path to the swift file(s) that will be generated.
+  ///
+  /// Can be either a [String] for a single file, or an [Iterable<String>] for
+  /// multiple files.
+  final Object? swiftOut;
+
+  /// Returns all output paths for Swift from [swiftOut].
+  Iterable<String>? get swiftOutPaths {
+    final Object? out = swiftOut;
+    if (out is String) {
+      return <String>[out];
+    }
+    if (out is Iterable) {
+      return out.whereType<String>();
+    }
+    return null;
+  }
 
   /// Options that control how Swift will be generated.
   final SwiftOptions? swiftOptions;
@@ -334,69 +360,81 @@ class PigeonOptions {
   /// The name of the package the pigeon files will be used in.
   final String? _dartPackageName;
 
+  /// Whether to ignore lint violations in generated Dart code.
+  final bool ignoreLints;
+
+  /// A String to augment class names to avoid cross-file collisions.
+  final String? fileSpecificClassNameComponent;
+
+  /// How native interop moves values between Dart and the host platform.
+  ///
+  /// Only applies to files that use `KotlinOptions.useJni` or
+  /// `SwiftOptions.useFfi`. Defaults to [NativeInteropTransport.hybrid];
+  /// [NativeInteropTransport.objects] is retained for testing, benchmarking,
+  /// and future lazy-access support.
+  @visibleForTesting
+  final NativeInteropTransport? nativeInteropTransport;
+
   /// Creates a [PigeonOptions] from a Map representation where:
   /// `x = PigeonOptions.fromMap(x.toMap())`.
   static PigeonOptions fromMap(Map<String, Object> map) {
     return PigeonOptions(
       input: map['input'] as String?,
+      appDirectory: map['appDirectory'] as String?,
+      configDirectory: map['configDirectory'] as String?,
       dartOut: map['dartOut'] as String?,
       dartTestOut: map['dartTestOut'] as String?,
       objcHeaderOut: map['objcHeaderOut'] as String?,
       objcSourceOut: map['objcSourceOut'] as String?,
-      objcOptions:
-          map.containsKey('objcOptions')
-              ? ObjcOptions.fromMap(map['objcOptions']! as Map<String, Object>)
-              : null,
+      objcOptions: map.containsKey('objcOptions')
+          ? ObjcOptions.fromMap(map['objcOptions']! as Map<String, Object>)
+          : null,
       javaOut: map['javaOut'] as String?,
-      javaOptions:
-          map.containsKey('javaOptions')
-              ? JavaOptions.fromMap(map['javaOptions']! as Map<String, Object>)
-              : null,
-      swiftOut: map['swiftOut'] as String?,
-      swiftOptions:
-          map.containsKey('swiftOptions')
-              ? SwiftOptions.fromList(
-                map['swiftOptions']! as Map<String, Object>,
-              )
-              : null,
+      javaOptions: map.containsKey('javaOptions')
+          ? JavaOptions.fromMap(map['javaOptions']! as Map<String, Object>)
+          : null,
+      swiftOut: map['swiftOut'] is Iterable
+          ? (map['swiftOut']! as Iterable<dynamic>).cast<String>().toList()
+          : map['swiftOut'] as String?,
+      swiftOptions: map.containsKey('swiftOptions')
+          ? SwiftOptions.fromList(map['swiftOptions']! as Map<String, Object>)
+          : null,
       kotlinOut: map['kotlinOut'] as String?,
-      kotlinOptions:
-          map.containsKey('kotlinOptions')
-              ? KotlinOptions.fromMap(
-                map['kotlinOptions']! as Map<String, Object>,
-              )
-              : null,
+      kotlinOptions: map.containsKey('kotlinOptions')
+          ? KotlinOptions.fromMap(map['kotlinOptions']! as Map<String, Object>)
+          : null,
       cppHeaderOut: map['cppHeaderOut'] as String?,
       cppSourceOut: map['cppSourceOut'] as String?,
-      cppOptions:
-          map.containsKey('cppOptions')
-              ? CppOptions.fromMap(map['cppOptions']! as Map<String, Object>)
-              : null,
+      cppOptions: map.containsKey('cppOptions')
+          ? CppOptions.fromMap(map['cppOptions']! as Map<String, Object>)
+          : null,
       gobjectHeaderOut: map['gobjectHeaderOut'] as String?,
       gobjectSourceOut: map['gobjectSourceOut'] as String?,
-      gobjectOptions:
-          map.containsKey('gobjectOptions')
-              ? GObjectOptions.fromMap(
-                map['gobjectOptions']! as Map<String, Object>,
-              )
-              : null,
-      dartOptions:
-          map.containsKey('dartOptions')
-              ? DartOptions.fromMap(map['dartOptions']! as Map<String, Object>)
-              : null,
+      gobjectOptions: map.containsKey('gobjectOptions')
+          ? GObjectOptions.fromMap(map['gobjectOptions']! as Map<String, Object>)
+          : null,
+      dartOptions: map.containsKey('dartOptions')
+          ? DartOptions.fromMap(map['dartOptions']! as Map<String, Object>)
+          : null,
       copyrightHeader: map['copyrightHeader'] as String?,
       astOut: map['astOut'] as String?,
       debugGenerators: map['debugGenerators'] as bool?,
       basePath: map['basePath'] as String?,
+      fileSpecificClassNameComponent: map['fileSpecificClassNameComponent'] as String?,
       dartPackageName: map['dartPackageName'] as String?,
+      nativeInteropTransport: NativeInteropTransport.fromName(
+        map['nativeInteropTransport'] as String?,
+      ),
     );
   }
 
   /// Converts a [PigeonOptions] to a Map representation where:
   /// `x = PigeonOptions.fromMap(x.toMap())`.
   Map<String, Object> toMap() {
-    final Map<String, Object> result = <String, Object>{
+    final result = <String, Object>{
       if (input != null) 'input': input!,
+      if (appDirectory != null) 'appDirectory': appDirectory!,
+      if (configDirectory != null) 'configDirectory': configDirectory!,
       if (dartOut != null) 'dartOut': dartOut!,
       if (dartTestOut != null) 'dartTestOut': dartTestOut!,
       if (objcHeaderOut != null) 'objcHeaderOut': objcHeaderOut!,
@@ -419,7 +457,10 @@ class PigeonOptions {
       if (astOut != null) 'astOut': astOut!,
       if (debugGenerators != null) 'debugGenerators': debugGenerators!,
       if (basePath != null) 'basePath': basePath!,
+      if (fileSpecificClassNameComponent != null)
+        'fileSpecificClassNameComponent': fileSpecificClassNameComponent!,
       if (_dartPackageName != null) 'dartPackageName': _dartPackageName,
+      if (nativeInteropTransport != null) 'nativeInteropTransport': nativeInteropTransport!.name,
     };
     return result;
   }
@@ -427,7 +468,7 @@ class PigeonOptions {
   /// Overrides any non-null parameters from [options] into this to make a new
   /// [PigeonOptions].
   PigeonOptions merge(PigeonOptions options) {
-    return PigeonOptions.fromMap(mergeMaps(toMap(), options.toMap()));
+    return PigeonOptions.fromMap(mergePigeonMaps(toMap(), options.toMap()));
   }
 
   /// Returns provided or deduced package name, throws `Exception` if none found.
@@ -456,36 +497,25 @@ class Pigeon {
   /// [sdkPath] for specifying the Dart SDK path for
   /// [AnalysisContextCollection].
   ParseResults parseFile(String inputPath, {String? sdkPath}) {
-    final List<String> includedPaths = <String>[
-      path.absolute(path.normalize(inputPath)),
-    ];
-    final AnalysisContextCollection collection = AnalysisContextCollection(
-      includedPaths: includedPaths,
-      sdkPath: sdkPath,
-    );
+    final includedPaths = <String>[path.absolute(path.normalize(inputPath))];
+    final collection = AnalysisContextCollection(includedPaths: includedPaths, sdkPath: sdkPath);
 
-    final List<Error> compilationErrors = <Error>[];
-    final RootBuilder rootBuilder = RootBuilder(
-      File(inputPath).readAsStringSync(),
-    );
+    final compilationErrors = <Error>[];
+    final rootBuilder = RootBuilder(File(inputPath).readAsStringSync());
     for (final AnalysisContext context in collection.contexts) {
       for (final String path in context.contextRoot.analyzedFiles()) {
         final AnalysisSession session = context.currentSession;
-        final ParsedUnitResult result =
-            session.getParsedUnit(path) as ParsedUnitResult;
-        if (result.errors.isEmpty) {
+        final result = session.getParsedUnit(path) as ParsedUnitResult;
+        if (result.diagnostics.isEmpty) {
           final dart_ast.CompilationUnit unit = result.unit;
           unit.accept(rootBuilder);
         } else {
-          for (final AnalysisError error in result.errors) {
+          for (final Diagnostic diagnostic in result.diagnostics) {
             compilationErrors.add(
               Error(
-                message: error.message,
-                filename: error.source.fullName,
-                lineNumber: calculateLineNumber(
-                  error.source.contents.data,
-                  error.offset,
-                ),
+                message: diagnostic.message,
+                filename: diagnostic.source.fullName,
+                lineNumber: calculateLineNumber(diagnostic.source.contents.data, diagnostic.offset),
               ),
             );
           }
@@ -496,18 +526,14 @@ class Pigeon {
     if (compilationErrors.isEmpty) {
       return rootBuilder.results();
     } else {
-      return ParseResults(
-        root: Root.makeEmpty(),
-        errors: compilationErrors,
-        pigeonOptions: null,
-      );
+      return ParseResults(root: Root.makeEmpty(), errors: compilationErrors, pigeonOptions: null);
     }
   }
 
   /// String that describes how the tool is used.
   static String get usage {
     return '''
-Pigeon is a tool for generating type-safe communication code between Flutter
+pigeon is a tool for generating type-safe communication code between Flutter
 and the host platform.
 
 usage: pigeon --input <pigeon path> --dart_out <dart path> [option]*
@@ -516,193 +542,269 @@ options:
 ${_argParser.usage}''';
   }
 
-  static final ArgParser _argParser =
-      ArgParser()
-        ..addOption('input', help: 'REQUIRED: Path to pigeon file.')
-        ..addOption(
-          'dart_out',
-          help:
-              'Path to generated Dart source file (.dart). '
-              'Required if one_language is not specified.',
-        )
-        ..addOption(
-          'dart_test_out',
-          help:
-              'Path to generated library for Dart tests, when using '
-              '@HostApi(dartHostTestHandler:).',
-        )
-        ..addOption(
-          'objc_source_out',
-          help: 'Path to generated Objective-C source file (.m).',
-        )
-        ..addOption('java_out', help: 'Path to generated Java file (.java).')
-        ..addOption(
-          'java_package',
-          help: 'The package that generated Java code will be in.',
-        )
-        ..addFlag(
-          'java_use_generated_annotation',
-          help: 'Adds the java.annotation.Generated annotation to the output.',
-        )
-        ..addOption(
-          'swift_out',
-          help: 'Path to generated Swift file (.swift).',
-          aliases: const <String>['experimental_swift_out'],
-        )
-        ..addOption(
-          'kotlin_out',
-          help: 'Path to generated Kotlin file (.kt).',
-          aliases: const <String>['experimental_kotlin_out'],
-        )
-        ..addOption(
-          'kotlin_package',
-          help: 'The package that generated Kotlin code will be in.',
-          aliases: const <String>['experimental_kotlin_package'],
-        )
-        ..addOption(
-          'cpp_header_out',
-          help: 'Path to generated C++ header file (.h).',
-          aliases: const <String>['experimental_cpp_header_out'],
-        )
-        ..addOption(
-          'cpp_source_out',
-          help: 'Path to generated C++ classes file (.cpp).',
-          aliases: const <String>['experimental_cpp_source_out'],
-        )
-        ..addOption(
-          'cpp_namespace',
-          help: 'The namespace that generated C++ code will be in.',
-        )
-        ..addOption(
-          'gobject_header_out',
-          help: 'Path to generated GObject header file (.h).',
-          aliases: const <String>['experimental_gobject_header_out'],
-        )
-        ..addOption(
-          'gobject_source_out',
-          help: 'Path to generated GObject classes file (.cc).',
-          aliases: const <String>['experimental_gobject_source_out'],
-        )
-        ..addOption(
-          'gobject_module',
-          help: 'The module that generated GObject code will be in.',
-        )
-        ..addOption(
-          'objc_header_out',
-          help: 'Path to generated Objective-C header file (.h).',
-        )
-        ..addOption(
-          'objc_prefix',
-          help: 'Prefix for generated Objective-C classes and protocols.',
-        )
-        ..addOption(
-          'copyright_header',
-          help:
-              'Path to file with copyright header to be prepended to generated code.',
-        )
-        ..addFlag(
-          'one_language',
-          hide: true,
-          help: 'Does nothing, only here to avoid breaking changes',
-        )
-        ..addOption(
-          'ast_out',
-          help:
-              'Path to generated AST debugging info. (Warning: format subject to change)',
-        )
-        ..addFlag(
-          'debug_generators',
-          help:
-              'Print the line number of the generator in comments at newlines.',
-        )
-        ..addOption(
-          'base_path',
-          help:
-              'A base path to be prefixed to all outputs and copyright header path. Generally used for testing',
-          hide: true,
-        )
-        ..addOption(
-          'package_name',
-          help: 'The package that generated code will be in.',
-        );
+  static final ArgParser _argParser = ArgParser()
+    ..addOption('input', help: 'REQUIRED: Path to pigeon file.')
+    ..addOption(
+      'app_directory',
+      help: 'The directory that the app exists in, this is required for JNI and FFI APIs.',
+    )
+    ..addOption(
+      'config_dir',
+      help: 'The directory where generated config files (JNIgen/FFIgen) will be written.',
+    )
+    ..addOption(
+      'dart_out',
+      help:
+          'Path to generated Dart source file (.dart). '
+          'Required if one_language is not specified.',
+    )
+    ..addOption(
+      'dart_test_out',
+      help:
+          'Path to generated library for Dart tests, when using '
+          '@HostApi(dartHostTestHandler:).',
+    )
+    ..addOption('objc_source_out', help: 'Path to generated Objective-C source file (.m).')
+    ..addOption('java_out', help: 'Path to generated Java file (.java).')
+    ..addOption('java_package', help: 'The package that generated Java code will be in.')
+    ..addFlag(
+      'java_use_generated_annotation',
+      help: 'Adds the java.annotation.Generated annotation to the output.',
+    )
+    ..addOption(
+      'java_class_name',
+      help: 'The name of the class that will house all the generated classes in Java.',
+    )
+    ..addMultiOption(
+      'swift_out',
+      help: 'Path to generated Swift file(s) (.swift).',
+      aliases: const <String>['experimental_swift_out'],
+    )
+    ..addOption(
+      'swift_error_class_name',
+      help: 'The name of the error class used for passing custom error parameters in Swift.',
+    )
+    ..addFlag(
+      'swift_include_error_class',
+      help: 'Whether to include the error class in Swift generation.',
+      defaultsTo: true,
+    )
+    ..addFlag('swift_use_ffi', help: 'Whether to use FFI for Swift generation.')
+    ..addOption('swift_ffi_module_name', help: 'The FFI module name for Swift generation.')
+    ..addOption(
+      'swift_app_directory',
+      help: 'The directory that the app exists in, this is required for Swift FFI APIs.',
+    )
+    ..addOption('swift_apple_sdk_path', help: 'The path to the apple sdk for Swift generation.')
+    ..addOption('swift_apple_sdk_triple', help: 'The apple sdk triple for Swift generation.')
+    ..addOption(
+      'kotlin_out',
+      help: 'Path to generated Kotlin file (.kt).',
+      aliases: const <String>['experimental_kotlin_out'],
+    )
+    ..addOption(
+      'kotlin_package',
+      help: 'The package that generated Kotlin code will be in.',
+      aliases: const <String>['experimental_kotlin_package'],
+    )
+    ..addFlag(
+      'kotlin_use_generated_annotation',
+      help: 'Adds javax.annotation.Generated annotation to the output.',
+    )
+    ..addFlag('kotlin_use_jni', help: 'Whether to use JNI for Kotlin generation.')
+    ..addOption(
+      'kotlin_app_directory',
+      help: 'The directory that the app exists in, this is required for Kotlin JNI APIs.',
+    )
+    ..addOption(
+      'kotlin_error_class_name',
+      help: 'The name of the error class used for passing custom error parameters in Kotlin.',
+    )
+    ..addFlag(
+      'kotlin_include_error_class',
+      help: 'Whether to include the error class in Kotlin generation.',
+      defaultsTo: true,
+    )
+    ..addOption(
+      'kotlin_file_specific_class_name_component',
+      help: 'A String to augment class names to avoid cross file collisions in Kotlin.',
+    )
+    ..addMultiOption(
+      'kotlin_jni_classpaths',
+      help:
+          'Paths to directories or JAR files containing compiled Kotlin/Java classes. Used for JNIgen to locate class definitions.',
+    )
+    ..addOption(
+      'cpp_header_out',
+      help: 'Path to generated C++ header file (.h).',
+      aliases: const <String>['experimental_cpp_header_out'],
+    )
+    ..addOption(
+      'cpp_source_out',
+      help: 'Path to generated C++ classes file (.cpp).',
+      aliases: const <String>['experimental_cpp_source_out'],
+    )
+    ..addOption('cpp_namespace', help: 'The namespace that generated C++ code will be in.')
+    ..addOption(
+      'cpp_header_include_path',
+      help: 'The path to the header that will get placed in the C++ source file.',
+    )
+    ..addOption('cpp_header_out_path', help: 'The path to the output header file location for C++.')
+    ..addOption(
+      'gobject_header_out',
+      help: 'Path to generated GObject header file (.h).',
+      aliases: const <String>['experimental_gobject_header_out'],
+    )
+    ..addOption(
+      'gobject_source_out',
+      help: 'Path to generated GObject classes file (.cc).',
+      aliases: const <String>['experimental_gobject_source_out'],
+    )
+    ..addOption('gobject_module', help: 'The module that generated GObject code will be in.')
+    ..addOption(
+      'gobject_header_include_path',
+      help: 'The path to the header that will get placed in the GObject source file.',
+    )
+    ..addOption(
+      'gobject_header_out_path',
+      help: 'The path to the output header file location for GObject.',
+    )
+    ..addOption('objc_header_out', help: 'Path to generated Objective-C header file (.h).')
+    ..addOption('objc_prefix', help: 'Prefix for generated Objective-C classes and protocols.')
+    ..addOption(
+      'objc_header_include_path',
+      help: 'The path to the header that will get placed in the ObjC source file.',
+    )
+    ..addOption(
+      'copyright_header',
+      help: 'Path to file with copyright header to be prepended to generated code.',
+    )
+    ..addFlag('one_language', hide: true, help: 'Does nothing, only here to avoid breaking changes')
+    ..addOption(
+      'ast_out',
+      help: 'Path to generated AST debugging info. (Warning: format subject to change)',
+    )
+    ..addFlag(
+      'debug_generators',
+      help: 'Print the line number of the generator in comments at newlines.',
+    )
+    ..addOption(
+      'base_path',
+      help:
+          'A base path to be prefixed to all outputs and copyright header path. Generally used for testing',
+      hide: true,
+    )
+    ..addOption(
+      'file_specific_class_name_component',
+      help: 'A String to augment class names to avoid cross file collisions.',
+    )
+    ..addOption('package_name', help: 'The package that generated code will be in.')
+    ..addOption(
+      'native_interop_transport',
+      help: 'How native interop (JNI and FFI) moves values between Dart and the host platform.',
+      allowed: NativeInteropTransport.values.map((NativeInteropTransport t) => t.name),
+      hide: true,
+    )
+    ..addFlag(
+      'ignore_lints',
+      help: 'Ignore all lint violations in generated Dart code.',
+      hide: true,
+    );
 
   /// Convert command-line arguments to [PigeonOptions].
   static PigeonOptions parseArgs(List<String> args) {
     // Note: This function shouldn't perform any logic, just translate the args
-    // to PigeonOptions.  Synthesized values inside of the PigeonOption should
+    // to PigeonOptions. Synthesized values inside of the PigeonOption should
     // get set in the `run` function to accommodate users that are using the
     // `configurePigeon` function.
     final ArgResults results = _argParser.parse(args);
+    final swiftOuts = results['swift_out'] as List<String>;
 
-    final PigeonOptions opts = PigeonOptions(
+    final opts = PigeonOptions(
       input: results['input'] as String?,
+      appDirectory: results['app_directory'] as String?,
+      configDirectory: results['config_dir'] as String?,
       dartOut: results['dart_out'] as String?,
       dartTestOut: results['dart_test_out'] as String?,
       objcHeaderOut: results['objc_header_out'] as String?,
       objcSourceOut: results['objc_source_out'] as String?,
-      objcOptions: ObjcOptions(prefix: results['objc_prefix'] as String?),
+      objcOptions: ObjcOptions(
+        prefix: results['objc_prefix'] as String?,
+        headerIncludePath: results['objc_header_include_path'] as String?,
+      ),
       javaOut: results['java_out'] as String?,
       javaOptions: JavaOptions(
         package: results['java_package'] as String?,
-        useGeneratedAnnotation:
-            results['java_use_generated_annotation'] as bool?,
+        useGeneratedAnnotation: results['java_use_generated_annotation'] as bool?,
+        className: results['java_class_name'] as String?,
       ),
-      swiftOut: results['swift_out'] as String?,
+      swiftOptions: SwiftOptions(
+        errorClassName: results['swift_error_class_name'] as String?,
+        includeErrorClass: results['swift_include_error_class'] as bool? ?? true,
+        useFfi: results['swift_use_ffi'] as bool? ?? false,
+        ffiModuleName: results['swift_ffi_module_name'] as String?,
+        appDirectory: results['swift_app_directory'] as String?,
+        configDirectory: results['config_dir'] as String?,
+        appleSdkPath: results['swift_apple_sdk_path'] as String?,
+        appleSdkTriple: results['swift_apple_sdk_triple'] as String?,
+      ),
+      swiftOut: results.wasParsed('swift_out')
+          ? (swiftOuts.length == 1 ? swiftOuts.first : swiftOuts)
+          : null,
       kotlinOut: results['kotlin_out'] as String?,
       kotlinOptions: KotlinOptions(
         package: results['kotlin_package'] as String?,
+        useGeneratedAnnotation: results['kotlin_use_generated_annotation'] as bool? ?? false,
+        useJni: results['kotlin_use_jni'] as bool? ?? false,
+        appDirectory: results['kotlin_app_directory'] as String?,
+        configDirectory: results['config_dir'] as String?,
+        errorClassName: results['kotlin_error_class_name'] as String?,
+        includeErrorClass: results['kotlin_include_error_class'] as bool? ?? true,
+        fileSpecificClassNameComponent:
+            results['kotlin_file_specific_class_name_component'] as String?,
+        jniClassPaths: results.wasParsed('kotlin_jni_classpaths')
+            ? results['kotlin_jni_classpaths'] as List<String>
+            : null,
       ),
       cppHeaderOut: results['cpp_header_out'] as String?,
       cppSourceOut: results['cpp_source_out'] as String?,
-      cppOptions: CppOptions(namespace: results['cpp_namespace'] as String?),
+      cppOptions: CppOptions(
+        namespace: results['cpp_namespace'] as String?,
+        headerIncludePath: results['cpp_header_include_path'] as String?,
+        headerOutPath: results['cpp_header_out_path'] as String?,
+      ),
       gobjectHeaderOut: results['gobject_header_out'] as String?,
       gobjectSourceOut: results['gobject_source_out'] as String?,
       gobjectOptions: GObjectOptions(
         module: results['gobject_module'] as String?,
+        headerIncludePath: results['gobject_header_include_path'] as String?,
+        headerOutPath: results['gobject_header_out_path'] as String?,
       ),
       copyrightHeader: results['copyright_header'] as String?,
       astOut: results['ast_out'] as String?,
       debugGenerators: results['debug_generators'] as bool?,
       basePath: results['base_path'] as String?,
+      fileSpecificClassNameComponent: results['file_specific_class_name_component'] as String?,
       dartPackageName: results['package_name'] as String?,
+      ignoreLints: results.flag('ignore_lints'),
+      nativeInteropTransport: NativeInteropTransport.fromName(
+        results['native_interop_transport'] as String?,
+      ),
     );
     return opts;
   }
 
-  /// Crawls through the reflection system looking for a configurePigeon method and
-  /// executing it.
-  static void _executeConfigurePigeon(PigeonOptions options) {
-    for (final LibraryMirror library
-        in currentMirrorSystem().libraries.values) {
-      for (final DeclarationMirror declaration in library.declarations.values) {
-        if (declaration is MethodMirror &&
-            MirrorSystem.getName(declaration.simpleName) == 'configurePigeon') {
-          if (declaration.parameters.length == 1 &&
-              declaration.parameters[0].type == reflectClass(PigeonOptions)) {
-            library.invoke(declaration.simpleName, <dynamic>[options]);
-          } else {
-            print("warning: invalid 'configurePigeon' method defined.");
-          }
-        }
-      }
-    }
-  }
-
-  /// The 'main' entrypoint used by the command-line tool.  [args] are the
-  /// command-line arguments.  The optional parameter [adapters] allows you to
+  /// The 'main' entrypoint used by the command-line tool. [args] are the
+  /// command-line arguments. The optional parameter [adapters] allows you to
   /// customize the generators that pigeon will use. The optional parameter
   /// [sdkPath] allows you to specify the Dart SDK path.
-  static Future<int> run(
-    List<String> args, {
-    List<GeneratorAdapter>? adapters,
-    String? sdkPath,
-  }) {
+  static Future<int> run(List<String> args, {List<GeneratorAdapter>? adapters, String? sdkPath}) {
     final PigeonOptions options = Pigeon.parseArgs(args);
     return runWithOptions(options, adapters: adapters, sdkPath: sdkPath);
   }
 
-  /// The 'main' entrypoint used by external packages.  [options] is
-  /// used when running the code generator.  The optional parameter [adapters] allows you to
+  /// The 'main' entrypoint used by external packages. [options] is
+  /// used when running the code generator. The optional parameter [adapters] allows you to
   /// customize the generators that pigeon will use. The optional parameter
   /// [sdkPath] allows you to specify the Dart SDK path.
   static Future<int> runWithOptions(
@@ -711,6 +813,8 @@ ${_argParser.usage}''';
     String? sdkPath,
     bool mergeDefinitionFileOptions = true,
     @visibleForTesting ParseResults? parseResults,
+    @visibleForTesting bool skipJnigen = false,
+    @visibleForTesting StringSink? errorSink,
   }) async {
     final Pigeon pigeon = Pigeon.setup();
     if (options.debugGenerators ?? false) {
@@ -719,27 +823,27 @@ ${_argParser.usage}''';
     final List<GeneratorAdapter> safeGeneratorAdapters =
         adapters ??
         <GeneratorAdapter>[
-          DartGeneratorAdapter(),
-          JavaGeneratorAdapter(),
-          SwiftGeneratorAdapter(),
-          KotlinGeneratorAdapter(),
-          CppGeneratorAdapter(),
-          GObjectGeneratorAdapter(),
-          DartTestGeneratorAdapter(),
-          ObjcGeneratorAdapter(),
-          AstGeneratorAdapter(),
+          const DartGeneratorAdapter(),
+          const JavaGeneratorAdapter(),
+          const SwiftGeneratorAdapter(),
+          const FfigenConfigGeneratorAdapter(),
+          const KotlinGeneratorAdapter(),
+          const JnigenConfigGeneratorAdapter(),
+          const CppGeneratorAdapter(),
+          const GObjectGeneratorAdapter(),
+          const DartTestGeneratorAdapter(),
+          const ObjcGeneratorAdapter(),
+          const AstGeneratorAdapter(),
         ];
-    _executeConfigurePigeon(options);
 
     if (options.input == null) {
       print(usage);
       return 0;
     }
 
-    parseResults =
-        parseResults ?? pigeon.parseFile(options.input!, sdkPath: sdkPath);
+    parseResults = parseResults ?? pigeon.parseFile(options.input!, sdkPath: sdkPath);
 
-    final List<Error> errors = <Error>[];
+    final errors = <Error>[];
     errors.addAll(parseResults.errors);
 
     // Helper to clean up non-Stdout sinks.
@@ -751,27 +855,22 @@ ${_argParser.usage}''';
 
     if (parseResults.pigeonOptions != null && mergeDefinitionFileOptions) {
       options = PigeonOptions.fromMap(
-        mergeMaps(options.toMap(), parseResults.pigeonOptions!),
+        mergePigeonMaps(options.toMap(), parseResults.pigeonOptions!),
       );
     }
 
-    final InternalPigeonOptions internalOptions =
-        InternalPigeonOptions.fromPigeonOptions(options);
+    final InternalPigeonOptions internalOptions = InternalPigeonOptions.fromPigeonOptions(options);
 
-    for (final GeneratorAdapter adapter in safeGeneratorAdapters) {
-      final IOSink? sink = adapter.shouldGenerate(
-        internalOptions,
-        FileType.source,
-      );
+    for (final adapter in safeGeneratorAdapters) {
+      final IOSink? sink = adapter.shouldGenerate(internalOptions, FileType.source);
       if (sink != null) {
-        final List<Error> adapterErrors = adapter.validate(
-          internalOptions,
-          parseResults.root,
-        );
+        final List<Error> adapterErrors = adapter.validate(internalOptions, parseResults.root);
         errors.addAll(adapterErrors);
         await releaseSink(sink);
       }
     }
+
+    final StringSink effectiveErrorSink = errorSink ?? stderr;
 
     if (errors.isNotEmpty) {
       printErrors(
@@ -784,11 +883,23 @@ ${_argParser.usage}''';
               ),
             )
             .toList(),
+        errorSink: effectiveErrorSink,
       );
       return 1;
     }
 
-    for (final GeneratorAdapter adapter in safeGeneratorAdapters) {
+    final bool hasDartOut = hasFileOutput(internalOptions.dartOptions?.dartOut);
+    final bool useFfi =
+        hasDartOut &&
+        hasFileOutput(internalOptions.swiftOptions?.allSwiftOuts.firstOrNull) &&
+        (internalOptions.swiftOptions?.useFfi ?? false);
+    final bool useJni =
+        hasDartOut &&
+        hasFileOutput(internalOptions.kotlinOptions?.kotlinOut) &&
+        (internalOptions.kotlinOptions?.useJni ?? false);
+
+    final String dartExecutable = Platform.resolvedExecutable;
+    for (final adapter in safeGeneratorAdapters) {
       for (final FileType fileType in adapter.fileTypeList) {
         final IOSink? sink = adapter.shouldGenerate(internalOptions, fileType);
         if (sink != null) {
@@ -799,24 +910,215 @@ ${_argParser.usage}''';
       }
     }
 
+    var exitCode = 0;
+
+    if (useFfi) {
+      if (!Platform.isMacOS) {
+        print('FFI Multi-step: Skipping FFIgen on non-macOS platform.');
+      } else {
+        final String fullConfigDir = resolveInteropConfigDir(
+          internalOptions.swiftOptions?.configDirectory,
+          internalOptions,
+        );
+        final int ffigenExitCode = await _runFfigen(
+          fullConfigDir,
+          internalOptions.input,
+          dartExecutable,
+          errorSink: effectiveErrorSink,
+        );
+        if (ffigenExitCode != 0) {
+          exitCode = ffigenExitCode;
+        }
+      }
+      final String? objcVersionWarning = checkObjectiveCPubspecVersion(internalOptions);
+      if (objcVersionWarning != null) {
+        effectiveErrorSink.writeln('Warning: $objcVersionWarning');
+      }
+    }
+
+    if (useJni) {
+      if (!skipJnigen) {
+        final String fullConfigDir = resolveInteropConfigDir(
+          internalOptions.kotlinOptions?.configDirectory,
+          internalOptions,
+        );
+        final bool success = await _runJnigen(
+          fullConfigDir,
+          internalOptions,
+          dartExecutable,
+          errorSink: effectiveErrorSink,
+        );
+        if (!success) {
+          exitCode = 1;
+        }
+      }
+      final String? jniVersionWarning = checkJniPubspecVersion(internalOptions);
+      if (jniVersionWarning != null) {
+        effectiveErrorSink.writeln('Warning: $jniVersionWarning');
+      }
+    }
+
+    return exitCode;
+  }
+
+  /// Print a list of errors to [errorSink] (defaults to [stderr]).
+  static void printErrors(List<Error> errors, {@visibleForTesting StringSink? errorSink}) {
+    final StringSink sink = errorSink ?? stderr;
+    for (final err in errors) {
+      if (err.filename != null) {
+        if (err.lineNumber != null) {
+          sink.writeln('Error: ${err.filename}:${err.lineNumber}: ${err.message}');
+        } else {
+          sink.writeln('Error: ${err.filename}: ${err.message}');
+        }
+      } else {
+        sink.writeln('Error: ${err.message}');
+      }
+    }
+  }
+
+  /// Runs FFIgen in FFI multi-step generation.
+  static Future<int> _runFfigen(
+    String configDir,
+    String? inputPath,
+    String dartExecutable, {
+    StringSink? errorSink,
+  }) async {
+    if (!Platform.isMacOS) {
+      print('FFI Multi-step: Skipping FFIgen on non-macOS platform.');
+      return 0;
+    }
+    final StringSink sink = errorSink ?? stderr;
+    final String configFile = getFfigenConfigPath(configDir, inputPath);
+    if (!File(configFile).existsSync()) {
+      sink.writeln('Error: FFIgen config file $configFile does not exist.');
+      return 1;
+    }
+    print('FFI Multi-step: Running FFIgen for $configFile...');
+    final ProcessResult ffigenResult;
+    try {
+      ffigenResult = await Process.run(dartExecutable, <String>['run', configFile]);
+    } on ProcessException catch (e) {
+      sink.writeln('Error: Failed to start FFIgen ($configFile): $e');
+      return 1;
+    }
+    if (ffigenResult.exitCode != 0) {
+      final String stdoutText = ffigenResult.stdout.toString().trim();
+      final String stderrText = ffigenResult.stderr.toString().trim();
+      sink.writeln(
+        'Error: FFIgen failed while running $configFile (exit code ${ffigenResult.exitCode}).',
+      );
+      if (stdoutText.isNotEmpty) {
+        sink.writeln(stdoutText);
+      }
+      if (stderrText.isNotEmpty) {
+        sink.writeln(stderrText);
+      }
+      return 1;
+    }
+    print('FFI Multi-step: FFIgen completed successfully.');
     return 0;
   }
 
-  /// Print a list of errors to stderr.
-  static void printErrors(List<Error> errors) {
-    for (final Error err in errors) {
-      if (err.filename != null) {
-        if (err.lineNumber != null) {
-          stderr.writeln(
-            'Error: ${err.filename}:${err.lineNumber}: ${err.message}',
-          );
-        } else {
-          stderr.writeln('Error: ${err.filename}: ${err.message}');
-        }
-      } else {
-        stderr.writeln('Error: ${err.message}');
-      }
+  static Map<String, String> _getJniEnvironment(String dartExecutable) {
+    if (dartExecutable == 'dart' || dartExecutable == 'dart.exe') {
+      return const <String, String>{};
     }
+    final separator = Platform.isWindows ? ';' : ':';
+    final String dartDir = path.dirname(dartExecutable);
+    final bool isFlutterCachedDart = path
+        .normalize(dartDir)
+        .endsWith(path.join('bin', 'cache', 'dart-sdk', 'bin'));
+    final String flutterBinDir = path.normalize(path.join(dartDir, '..', '..', '..'));
+    final flutterExe = Platform.isWindows ? 'flutter.bat' : 'flutter';
+    final dirs = <String>[
+      if (isFlutterCachedDart && File(path.join(flutterBinDir, flutterExe)).existsSync())
+        flutterBinDir,
+      dartDir,
+    ];
+    final String currentPath = Platform.environment['PATH'] ?? '';
+    return <String, String>{
+      'PATH': currentPath.isEmpty
+          ? dirs.join(separator)
+          : '${dirs.join(separator)}$separator$currentPath',
+    };
+  }
+
+  /// Runs JNIgen in JNI multi-step generation.
+  static Future<bool> _runJnigen(
+    String configDir,
+    InternalPigeonOptions options,
+    String dartExecutable, {
+    required StringSink errorSink,
+  }) async {
+    final String configFile = getJnigenConfigPath(configDir, options.input);
+    if (!File(configFile).existsSync()) {
+      errorSink.writeln('Error: JNIgen config file $configFile does not exist.');
+      return false;
+    }
+    print('JNI Multi-step: Running JNIgen for $configFile...');
+    final ProcessResult jnigenResult;
+    try {
+      jnigenResult = await Process.run(dartExecutable, <String>[
+        'run',
+        configFile,
+      ], environment: _getJniEnvironment(dartExecutable));
+    } on ProcessException catch (e) {
+      errorSink.writeln('Error: Failed to start JNIgen ($configFile): $e');
+      return false;
+    }
+    if (jnigenResult.exitCode != 0) {
+      final String stdoutText = jnigenResult.stdout.toString().trim();
+      final String stderrText = jnigenResult.stderr.toString().trim();
+      errorSink.writeln(
+        'Error: JNIgen failed while running $configFile (exit code ${jnigenResult.exitCode}).',
+      );
+      if (stdoutText.isNotEmpty) {
+        errorSink.writeln(stdoutText);
+      }
+      if (stderrText.isNotEmpty) {
+        errorSink.writeln(stderrText);
+      }
+
+      final bool androidEnvUnset =
+          (Platform.environment['ANDROID_HOME'] ?? '').isEmpty &&
+          (Platform.environment['ANDROID_SDK_ROOT'] ?? '').isEmpty;
+      final bool javaHomeUnset = (Platform.environment['JAVA_HOME'] ?? '').isEmpty;
+      final String? configuredAppDir = options.kotlinOptions?.appDirectory ?? options.appDirectory;
+      final String displayAppDir = (configuredAppDir != null && configuredAppDir.isNotEmpty)
+          ? configuredAppDir
+          : './';
+
+      errorSink.writeln('\nPossible causes and settings to check:');
+      errorSink.writeln(
+        '  - Android SDK: Ensure an Android SDK is installed and configured via '
+        '`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `sdk.dir` in `android/local.properties`, '
+        'or `flutter config --android-sdk`'
+        '${androidEnvUnset ? ' (ANDROID_HOME and ANDROID_SDK_ROOT are currently unset)' : ''}.',
+      );
+      errorSink.writeln(
+        '  - Java / JDK: Ensure a compatible JDK (17-21) is configured via '
+        '`JAVA_HOME` or `flutter config --jdk-dir`'
+        '${javaHomeUnset ? ' (JAVA_HOME is currently unset)' : ''}.',
+      );
+      errorSink.writeln(
+        '  - `appDirectory` (`PigeonOptions.appDirectory` / `KotlinOptions.appDirectory` '
+        'or `--app_directory` / `--kotlin_app_directory`): Must point to a Flutter '
+        "application directory with an `android/` app project (e.g., `'example/'` for "
+        "plugins, or `'./'` for standalone apps; currently '$displayAppDir').",
+      );
+      errorSink.writeln(
+        '  - `jniClassPaths` & `package` (`KotlinOptions.jniClassPaths` / `--kotlin_jni_classpaths`, '
+        '`KotlinOptions.package` / `--kotlin_package`): Standalone apps must be compiled before '
+        'JNIgen runs (default classpath: `build/app/tmp/kotlin-classes/release`), '
+        '`KotlinOptions.package` must match the Kotlin package, and if you changed your '
+        'Pigeon API surface, update your native Android code first and re-run Pigeon.',
+      );
+      errorSink.writeln('Run `dart run $configFile` directly to re-run JNIgen in isolation.');
+      return false;
+    }
+    print('JNI Multi-step: JNIgen completed successfully.');
+    return true;
   }
 }
 
@@ -843,11 +1145,7 @@ class Error {
 /// A collection of an AST represented as a [Root] and [Error]'s.
 class ParseResults {
   /// Parametric constructor for [ParseResults].
-  ParseResults({
-    required this.root,
-    required this.errors,
-    required this.pigeonOptions,
-  });
+  ParseResults({required this.root, required this.errors, required this.pigeonOptions});
 
   /// The resulting AST.
   final Root root;

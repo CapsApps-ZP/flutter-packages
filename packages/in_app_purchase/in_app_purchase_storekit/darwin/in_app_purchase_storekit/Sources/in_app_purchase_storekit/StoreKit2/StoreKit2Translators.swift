@@ -12,22 +12,13 @@ extension Product {
     return SK2ProductMessage(
       id: id,
       displayName: displayName,
-      description: description,
+      localizedDescription: description,
       price: NSDecimalNumber(decimal: price).doubleValue,
       displayPrice: displayPrice,
       type: type.convertToPigeon,
       subscription: subscription?.convertToPigeon,
       priceLocale: priceFormatStyle.locale.convertToPigeon
     )
-  }
-}
-
-extension SK2ProductMessage: Equatable {
-  static func == (lhs: SK2ProductMessage, rhs: SK2ProductMessage) -> Bool {
-    return lhs.id == rhs.id && lhs.displayName == rhs.displayName
-      && lhs.description == rhs.description && lhs.price == rhs.price
-      && lhs.displayPrice == rhs.displayPrice && lhs.type == rhs.type
-      && lhs.subscription == rhs.subscription && lhs.priceLocale == rhs.priceLocale
   }
 }
 
@@ -72,14 +63,6 @@ extension Product.SubscriptionInfo {
   }
 }
 
-extension SK2SubscriptionInfoMessage: Equatable {
-  static func == (lhs: SK2SubscriptionInfoMessage, rhs: SK2SubscriptionInfoMessage) -> Bool {
-    return lhs.promotionalOffers == rhs.promotionalOffers
-      && lhs.subscriptionGroupID == rhs.subscriptionGroupID
-      && lhs.subscriptionPeriod == rhs.subscriptionPeriod
-  }
-}
-
 @available(iOS 15.0, macOS 12.0, *)
 extension Product.SubscriptionOffer {
   var convertToPigeon: SK2SubscriptionOfferMessage {
@@ -92,14 +75,6 @@ extension Product.SubscriptionOffer {
       periodCount: Int64(periodCount),
       paymentMode: paymentMode.convertToPigeon
     )
-  }
-}
-
-extension SK2SubscriptionOfferMessage: Equatable {
-  static func == (lhs: SK2SubscriptionOfferMessage, rhs: SK2SubscriptionOfferMessage) -> Bool {
-    return lhs.id == rhs.id && lhs.price == rhs.price && lhs.type == rhs.type
-      && lhs.period == rhs.period && lhs.periodCount == rhs.periodCount
-      && lhs.paymentMode == rhs.paymentMode
   }
 }
 
@@ -158,12 +133,6 @@ extension Product.SubscriptionPeriod {
   }
 }
 
-extension SK2SubscriptionPeriodMessage: Equatable {
-  static func == (lhs: SK2SubscriptionPeriodMessage, rhs: SK2SubscriptionPeriodMessage) -> Bool {
-    return lhs.value == rhs.value && lhs.unit == rhs.unit
-  }
-}
-
 @available(iOS 15.0, macOS 12.0, *)
 extension Product.SubscriptionPeriod.Unit {
   var convertToPigeon: SK2SubscriptionPeriodUnitMessage {
@@ -200,16 +169,16 @@ extension Product.SubscriptionOffer.PaymentMode {
 
 extension Locale {
   var convertToPigeon: SK2PriceLocaleMessage {
+    let code: String
+    if #available(iOS 16.0, macOS 13.0, *) {
+      code = currency?.identifier ?? ""
+    } else {
+      code = currencyCode ?? ""
+    }
     return SK2PriceLocaleMessage(
-      currencyCode: currencyCode ?? "",
+      currencyCode: code,
       currencySymbol: currencySymbol ?? ""
     )
-  }
-}
-
-extension SK2PriceLocaleMessage: Equatable {
-  static func == (lhs: SK2PriceLocaleMessage, rhs: SK2PriceLocaleMessage) -> Bool {
-    return lhs.currencyCode == rhs.currencyCode && lhs.currencySymbol == rhs.currencySymbol
   }
 }
 
@@ -229,22 +198,19 @@ extension Product.PurchaseResult {
 
 @available(iOS 15.0, macOS 12.0, *)
 extension Transaction {
-  func convertToPigeon(receipt: String?) -> SK2TransactionMessage {
-
-    let dateFormatter = DateFormatter()
-    dateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-
+  func convertToPigeon(receipt: String?, status: SK2PurchaseStatusMessage) -> SK2TransactionMessage
+  {
     return SK2TransactionMessage(
       id: Int64(id),
       originalId: Int64(originalID),
       productId: productID,
-      purchaseDate: dateFormatter.string(from: purchaseDate),
-      expirationDate: expirationDate.map { dateFormatter.string(from: $0) },
+      purchaseDate: purchaseDate.timeIntervalSince1970,
+      expirationDate: expirationDate.map { $0.timeIntervalSince1970 },
       purchasedQuantity: Int64(purchasedQuantity),
       appAccountToken: appAccountToken?.uuidString,
-      restoring: receipt != nil,
       receiptData: receipt,
-      jsonRepresentation: String(decoding: jsonRepresentation, as: UTF8.self)
+      jsonRepresentation: String(decoding: jsonRepresentation, as: UTF8.self),
+      status: status
     )
   }
 }

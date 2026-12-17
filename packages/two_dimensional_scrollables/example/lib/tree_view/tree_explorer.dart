@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'custom_tree.dart';
 import 'simple_tree.dart';
@@ -50,27 +50,24 @@ class _TreeExplorerState extends State<TreeExplorer> {
       child: Row(
         children: <Widget>[
           const Spacer(),
-          Radio<TreeType>(
-            value: TreeType.simple,
+          RadioGroup<TreeType>(
             groupValue: _currentExample,
             onChanged: (TreeType? value) {
-              setState(() {
-                _currentExample = value!;
-              });
+              if (value == null) {
+                return;
+              }
+              setState(() => _currentExample = value);
             },
+            child: Row(
+              children: <Widget>[
+                const Radio<TreeType>(value: TreeType.simple),
+                const Text('Simple'),
+                _spacer,
+                const Radio<TreeType>(value: TreeType.custom),
+                const Text('Custom'),
+              ],
+            ),
           ),
-          const Text('Simple'),
-          _spacer,
-          Radio<TreeType>(
-            value: TreeType.custom,
-            groupValue: _currentExample,
-            onChanged: (TreeType? value) {
-              setState(() {
-                _currentExample = value!;
-              });
-            },
-          ),
-          const Text('Custom'),
           const Spacer(),
         ],
       ),
@@ -84,10 +81,7 @@ class _TreeExplorerState extends State<TreeExplorer> {
         title: Text(_getTitle()),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(50),
-          child: Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: _getRadioRow(),
-          ),
+          child: Padding(padding: const EdgeInsets.all(8.0), child: _getRadioRow()),
         ),
       ),
       body: _getTree(),

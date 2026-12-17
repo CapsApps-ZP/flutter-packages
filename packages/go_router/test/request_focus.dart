@@ -2,24 +2,24 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   testWidgets('GoRouter does not request focus if requestFocus is false', (
     WidgetTester tester,
   ) async {
     final GlobalKey innerKey = GlobalKey();
-    final FocusScopeNode focusNode = FocusScopeNode();
-    final GoRouter router = GoRouter(
+    final focusNode = FocusScopeNode();
+    final router = GoRouter(
       initialLocation: '/',
       routes: <GoRoute>[
-        GoRoute(path: '/', name: 'home', builder: (_, __) => const Text('A')),
+        GoRoute(path: '/', name: 'home', builder: (_, _) => const Text('A')),
         GoRoute(
           path: '/second',
           name: 'second',
-          builder: (_, __) => Text('B', key: innerKey),
+          builder: (_, _) => Text('B', key: innerKey),
         ),
       ],
       requestFocus: false,

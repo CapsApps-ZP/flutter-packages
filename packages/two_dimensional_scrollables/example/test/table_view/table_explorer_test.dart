@@ -2,17 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:two_dimensional_examples/table_view/infinite_table.dart';
 import 'package:two_dimensional_examples/table_view/merged_table.dart';
 import 'package:two_dimensional_examples/table_view/simple_table.dart';
 import 'package:two_dimensional_examples/table_view/table_explorer.dart';
 
 void main() {
-  testWidgets('Table explorer switches between samples', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('Table explorer switches between samples', (WidgetTester tester) async {
     await tester.pumpWidget(const MaterialApp(home: TableExplorer()));
     await tester.pumpAndSettle();
     // The first example

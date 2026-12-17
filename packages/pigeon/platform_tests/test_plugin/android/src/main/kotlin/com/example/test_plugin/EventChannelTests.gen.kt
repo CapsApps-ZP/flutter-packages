@@ -8,15 +8,71 @@
 
 package com.example.test_plugin
 
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import io.flutter.plugin.common.BasicMessageChannel
 import io.flutter.plugin.common.BinaryMessenger
-import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MessageCodec
 import io.flutter.plugin.common.StandardMessageCodec
-import io.flutter.plugin.common.StandardMethodCodec
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 
 private object EventChannelTestsPigeonUtils {
+
+  fun wrapResult(result: Any?): List<Any?> {
+    return listOf(result)
+  }
+
+  fun wrapError(exception: Throwable): List<Any?> {
+    return if (exception is EventChannelTestsError) {
+      listOf(exception.code, exception.message, exception.details)
+    } else {
+      listOf(
+          exception.javaClass.simpleName,
+          exception.toString(),
+          "Cause: " + exception.cause + ", Stacktrace: " + Log.getStackTraceString(exception))
+    }
+  }
+
+  fun doubleEquals(a: Double, b: Double): Boolean {
+    // Normalize -0.0 to 0.0 and handle NaN equality.
+    return (if (a == 0.0) 0.0 else a) == (if (b == 0.0) 0.0 else b) || (a.isNaN() && b.isNaN())
+  }
+
+  fun floatEquals(a: Float, b: Float): Boolean {
+    // Normalize -0.0 to 0.0 and handle NaN equality.
+    return (if (a == 0.0f) 0.0f else a) == (if (b == 0.0f) 0.0f else b) || (a.isNaN() && b.isNaN())
+  }
+
+  fun doubleHash(d: Double): Int {
+    // Normalize -0.0 to 0.0 and handle NaN to ensure consistent hash codes.
+    val normalized = if (d == 0.0) 0.0 else d
+    val bits = java.lang.Double.doubleToLongBits(normalized)
+    return (bits xor (bits ushr 32)).toInt()
+  }
+
+  fun floatHash(f: Float): Int {
+    // Normalize -0.0 to 0.0 and handle NaN to ensure consistent hash codes.
+    val normalized = if (f == 0.0f) 0.0f else f
+    return java.lang.Float.floatToIntBits(normalized)
+  }
+
   fun deepEquals(a: Any?, b: Any?): Boolean {
+    if (a === b) {
+      return true
+    }
+    if (a == null || b == null) {
+      return false
+    }
     if (a is ByteArray && b is ByteArray) {
       return a.contentEquals(b)
     }
@@ -27,19 +83,108 @@ private object EventChannelTestsPigeonUtils {
       return a.contentEquals(b)
     }
     if (a is DoubleArray && b is DoubleArray) {
-      return a.contentEquals(b)
+      if (a.size != b.size) return false
+      for (i in a.indices) {
+        if (!doubleEquals(a[i], b[i])) return false
+      }
+      return true
+    }
+    if (a is FloatArray && b is FloatArray) {
+      if (a.size != b.size) return false
+      for (i in a.indices) {
+        if (!floatEquals(a[i], b[i])) return false
+      }
+      return true
     }
     if (a is Array<*> && b is Array<*>) {
-      return a.size == b.size && a.indices.all { deepEquals(a[it], b[it]) }
+      if (a.size != b.size) return false
+      for (i in a.indices) {
+        if (!deepEquals(a[i], b[i])) return false
+      }
+      return true
     }
     if (a is List<*> && b is List<*>) {
-      return a.size == b.size && a.indices.all { deepEquals(a[it], b[it]) }
+      if (a.size != b.size) return false
+      val iterA = a.iterator()
+      val iterB = b.iterator()
+      while (iterA.hasNext() && iterB.hasNext()) {
+        if (!deepEquals(iterA.next(), iterB.next())) return false
+      }
+      return true
     }
     if (a is Map<*, *> && b is Map<*, *>) {
-      return a.size == b.size &&
-          a.all { (b as Map<Any?, Any?>).containsKey(it.key) && deepEquals(it.value, b[it.key]) }
+      if (a.size != b.size) return false
+      for (entry in a) {
+        val key = entry.key
+        var found = false
+        for (bEntry in b) {
+          if (deepEquals(key, bEntry.key)) {
+            if (deepEquals(entry.value, bEntry.value)) {
+              found = true
+              break
+            } else {
+              return false
+            }
+          }
+        }
+        if (!found) return false
+      }
+      return true
+    }
+    if (a is Double && b is Double) {
+      return doubleEquals(a, b)
+    }
+    if (a is Float && b is Float) {
+      return floatEquals(a, b)
     }
     return a == b
+  }
+
+  fun deepHash(value: Any?): Int {
+    return when (value) {
+      null -> 0
+      is ByteArray -> value.contentHashCode()
+      is IntArray -> value.contentHashCode()
+      is LongArray -> value.contentHashCode()
+      is DoubleArray -> {
+        var result = 1
+        for (item in value) {
+          result = 31 * result + doubleHash(item)
+        }
+        result
+      }
+      is FloatArray -> {
+        var result = 1
+        for (item in value) {
+          result = 31 * result + floatHash(item)
+        }
+        result
+      }
+      is Array<*> -> {
+        var result = 1
+        for (item in value) {
+          result = 31 * result + deepHash(item)
+        }
+        result
+      }
+      is List<*> -> {
+        var result = 1
+        for (item in value) {
+          result = 31 * result + deepHash(item)
+        }
+        result
+      }
+      is Map<*, *> -> {
+        var result = 0
+        for (entry in value) {
+          result += ((deepHash(entry.key) * 31) xor deepHash(entry.value))
+        }
+        result
+      }
+      is Double -> doubleHash(value)
+      is Float -> floatHash(value)
+      else -> value.hashCode()
+    }
   }
 }
 
@@ -54,7 +199,407 @@ class EventChannelTestsError(
     val code: String,
     override val message: String? = null,
     val details: Any? = null
-) : Throwable()
+) : RuntimeException()
+
+private class EventChannelTestsPigeonStreamRegistry {
+  companion object {
+    const val DATA_FRAME_KIND = 0L
+    const val ERROR_FRAME_KIND = 1L
+    const val DONE_FRAME_KIND = 2L
+  }
+
+  private class Entry(val onCancel: () -> Unit)
+
+  private val subscriptions =
+      java.util.IdentityHashMap<BinaryMessenger, MutableMap<String, MutableMap<Long, Entry>>>()
+
+  private fun invokeCancelSafely(action: (() -> Unit)?) {
+    if (action == null) return
+    try {
+      action.invoke()
+    } catch (exception: Throwable) {
+      // Guard Log.e against non-Robolectric JVM unit tests where android.util.Log is unmocked.
+      try {
+        Log.e(
+            "EventChannelTestsPigeonStreamRegistry",
+            "Failed to cancel stream subscription",
+            exception)
+      } catch (_: RuntimeException) {}
+    }
+  }
+
+  fun register(
+      messenger: BinaryMessenger,
+      channelName: String,
+      subscriptionId: Long,
+      onCancel: () -> Unit,
+  ): Any {
+    val entry = Entry(onCancel)
+    val previous =
+        kotlin.synchronized(subscriptions) {
+          val messengerMap = subscriptions.getOrPut(messenger) { mutableMapOf() }
+          val channelMap = messengerMap.getOrPut(channelName) { mutableMapOf() }
+          channelMap.put(subscriptionId, entry)
+        }
+    invokeCancelSafely(previous?.onCancel)
+    return entry
+  }
+
+  fun remove(
+      messenger: BinaryMessenger,
+      channelName: String,
+      subscriptionId: Long,
+      token: Any,
+  ): Boolean {
+    return kotlin.synchronized(subscriptions) {
+      val messengerMap = subscriptions[messenger] ?: return@synchronized false
+      val channelMap = messengerMap[channelName] ?: return@synchronized false
+      if (channelMap[subscriptionId] !== token) {
+        return@synchronized false
+      }
+      channelMap.remove(subscriptionId)
+      if (channelMap.isEmpty()) {
+        messengerMap.remove(channelName)
+        if (messengerMap.isEmpty()) {
+          subscriptions.remove(messenger)
+        }
+      }
+      true
+    }
+  }
+
+  fun cancel(messenger: BinaryMessenger, channelName: String, subscriptionId: Long) {
+    val previous =
+        kotlin.synchronized(subscriptions) {
+          val messengerMap = subscriptions[messenger] ?: return@synchronized null
+          val channelMap = messengerMap[channelName] ?: return@synchronized null
+          val entry = channelMap.remove(subscriptionId)
+          if (channelMap.isEmpty()) {
+            messengerMap.remove(channelName)
+            if (messengerMap.isEmpty()) {
+              subscriptions.remove(messenger)
+            }
+          }
+          entry
+        }
+    previous?.onCancel?.invoke()
+  }
+
+  fun cancelAll(messenger: BinaryMessenger, channelName: String) {
+    val entries =
+        kotlin.synchronized(subscriptions) {
+          val messengerMap = subscriptions[messenger] ?: return@synchronized emptyList()
+          val removed = messengerMap.remove(channelName)?.values?.toList().orEmpty()
+          if (messengerMap.isEmpty()) {
+            subscriptions.remove(messenger)
+          }
+          removed
+        }
+    for (entry in entries) {
+      invokeCancelSafely(entry.onCancel)
+    }
+  }
+
+  private fun setUpControlChannel(
+      binaryMessenger: BinaryMessenger,
+      channelName: String,
+      codec: MessageCodec<Any?>,
+      onListen:
+          ((
+              eventsChannel: BasicMessageChannel<Any?>,
+              eventsChannelName: String,
+              subscriptionId: Long,
+              request: List<Any?>,
+          ) -> Unit)?,
+  ) {
+    val eventsChannelName = "$channelName.events"
+    val controlChannel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
+    cancelAll(binaryMessenger, eventsChannelName)
+    if (onListen == null) {
+      controlChannel.setMessageHandler(null)
+      return
+    }
+    val eventsChannel = BasicMessageChannel<Any?>(binaryMessenger, eventsChannelName, codec)
+    controlChannel.setMessageHandler { message, reply ->
+      val request = message as List<Any?>
+      val action = request[0] as String
+      val subscriptionId = (request[1] as Number).toLong()
+      if (action == "cancel") {
+        val wrapped: List<Any?> =
+            try {
+              cancel(binaryMessenger, eventsChannelName, subscriptionId)
+              listOf(null)
+            } catch (exception: Throwable) {
+              EventChannelTestsPigeonUtils.wrapError(exception)
+            }
+        reply.reply(wrapped)
+        return@setMessageHandler
+      }
+      if (action != "listen") {
+        reply.reply(
+            EventChannelTestsPigeonUtils.wrapError(
+                EventChannelTestsError(
+                    "invalid-action", "Unknown stream control action: $action", null)))
+        return@setMessageHandler
+      }
+      try {
+        onListen(eventsChannel, eventsChannelName, subscriptionId, request)
+        reply.reply(listOf(null))
+      } catch (exception: Throwable) {
+        reply.reply(EventChannelTestsPigeonUtils.wrapError(exception))
+      }
+    }
+  }
+
+  fun <T> setUpFlowChannel(
+      binaryMessenger: BinaryMessenger,
+      channelName: String,
+      codec: MessageCodec<Any?>,
+      flowProvider: ((List<Any?>) -> Flow<T>)?,
+  ) {
+    setUpControlChannel(
+        binaryMessenger,
+        channelName,
+        codec,
+        flowProvider?.let { provider ->
+          { eventsChannel, eventsChannelName, subscriptionId, request ->
+            collectFlow(binaryMessenger, eventsChannel, eventsChannelName, subscriptionId) {
+              provider(request)
+            }
+          }
+        },
+    )
+  }
+
+  private fun <T> collectFlow(
+      binaryMessenger: BinaryMessenger,
+      eventsChannel: BasicMessageChannel<Any?>,
+      eventsChannelName: String,
+      subscriptionId: Long,
+      flowProvider: () -> Flow<T>,
+  ) {
+    val flow = flowProvider()
+    lateinit var registrationToken: Any
+    // CoroutineStart.LAZY ensures register completes before immediate/unconfined Flow collection,
+    // and completion or cancellation calls remove.
+    val job =
+        CoroutineScope(Dispatchers.Main).launch(start = CoroutineStart.LAZY) {
+          try {
+            flow.collect { event ->
+              ensureActive()
+              eventsChannel.send(listOf(subscriptionId, DATA_FRAME_KIND, event))
+            }
+            if (remove(binaryMessenger, eventsChannelName, subscriptionId, registrationToken)) {
+              eventsChannel.send(listOf(subscriptionId, DONE_FRAME_KIND))
+            }
+          } catch (e: CancellationException) {
+            if (remove(binaryMessenger, eventsChannelName, subscriptionId, registrationToken)) {
+              eventsChannel.send(
+                  listOf(subscriptionId, ERROR_FRAME_KIND) +
+                      EventChannelTestsPigeonUtils.wrapError(e))
+            }
+            throw e
+          } catch (exception: Throwable) {
+            if (remove(binaryMessenger, eventsChannelName, subscriptionId, registrationToken)) {
+              eventsChannel.send(
+                  listOf(subscriptionId, ERROR_FRAME_KIND) +
+                      EventChannelTestsPigeonUtils.wrapError(exception))
+            }
+          }
+        }
+    registrationToken =
+        register(binaryMessenger, eventsChannelName, subscriptionId) { job.cancel() }
+    job.start()
+  }
+
+  fun <T> setUpCallbackChannel(
+      binaryMessenger: BinaryMessenger,
+      channelName: String,
+      codec: MessageCodec<Any?>,
+      starter: ((List<Any?>, EventChannelTestsPigeonEventSink<T>) -> AutoCloseable?)?,
+  ) {
+    setUpControlChannel(
+        binaryMessenger,
+        channelName,
+        codec,
+        starter?.let { handler ->
+          { eventsChannel, eventsChannelName, subscriptionId, request ->
+            listenCallback<T>(binaryMessenger, eventsChannel, eventsChannelName, subscriptionId) {
+                sink ->
+              handler(request, sink)
+            }
+          }
+        },
+    )
+  }
+
+  private fun <T> listenCallback(
+      binaryMessenger: BinaryMessenger,
+      eventsChannel: BasicMessageChannel<Any?>,
+      eventsChannelName: String,
+      subscriptionId: Long,
+      starter: (EventChannelTestsPigeonEventSink<T>) -> AutoCloseable?,
+  ) {
+    val sink = EventChannelTestsPigeonEventSink<T>(subscriptionId, eventsChannel)
+    val registrationToken =
+        register(binaryMessenger, eventsChannelName, subscriptionId) { sink.close() }
+    sink.attachOnClosed {
+      remove(binaryMessenger, eventsChannelName, subscriptionId, registrationToken)
+    }
+    try {
+      val closeable = starter(sink)
+      sink.attachCloseable(closeable)
+    } catch (exception: Throwable) {
+      sink.close()
+      remove(binaryMessenger, eventsChannelName, subscriptionId, registrationToken)
+      throw exception
+    }
+  }
+}
+
+/** Sink passed to `@asyncCallback` stream methods to emit typed events, errors, or completion. */
+class EventChannelTestsPigeonEventSink<T>
+internal constructor(
+    private val subscriptionId: Long,
+    channel: BasicMessageChannel<Any?>,
+) {
+  private val channelRef = AtomicReference<BasicMessageChannel<Any?>?>(channel)
+  private var onClosed: (() -> Unit)? = null
+  private val cancelLock = Any()
+  private var closeable: AutoCloseable? = null
+  @Volatile private var terminated = false
+  // Catch RuntimeException around Looper.getMainLooper() so non-Robolectric JVM unit tests work.
+  private val mainLooper: Looper? =
+      try {
+        Looper.getMainLooper()
+      } catch (_: RuntimeException) {
+        null
+      }
+  private val mainHandler: Handler? by
+      lazy(LazyThreadSafetyMode.PUBLICATION) { mainLooper?.let { Handler(it) } }
+
+  internal fun attachOnClosed(onClosed: () -> Unit) {
+    kotlin.synchronized(cancelLock) {
+      if (!terminated) {
+        this.onClosed = onClosed
+      }
+    }
+  }
+
+  private fun invokeCloseSafely(handle: AutoCloseable?) {
+    if (handle == null) return
+    try {
+      handle.close()
+    } catch (exception: Throwable) {
+      // Guard Log.e against non-Robolectric JVM unit tests where android.util.Log is unmocked.
+      try {
+        Log.e("EventChannelTestsPigeonEventSink", "Failed to close stream sink handle", exception)
+      } catch (_: RuntimeException) {}
+    }
+  }
+
+  internal fun attachCloseable(handle: AutoCloseable?) {
+    if (handle == null) return
+    val shouldClose =
+        kotlin.synchronized(cancelLock) {
+          if (terminated) {
+            true
+          } else {
+            closeable = handle
+            false
+          }
+        }
+    if (shouldClose) {
+      invokeCloseSafely(handle)
+    }
+  }
+
+  fun success(value: T) {
+    if (terminated) return
+    val ch = channelRef.get() ?: return
+    dispatchToMain {
+      if (channelRef.get() != null) {
+        ch.send(
+            listOf(subscriptionId, EventChannelTestsPigeonStreamRegistry.DATA_FRAME_KIND, value))
+      }
+    }
+  }
+
+  fun error(code: String, message: String? = null, details: Any? = null) {
+    terminate(
+        listOf(
+            subscriptionId,
+            EventChannelTestsPigeonStreamRegistry.ERROR_FRAME_KIND,
+            code,
+            message,
+            details,
+        ))
+  }
+
+  fun endOfStream() {
+    terminate(listOf(subscriptionId, EventChannelTestsPigeonStreamRegistry.DONE_FRAME_KIND))
+  }
+
+  private fun terminate(frame: List<Any?>) {
+    var closedCallback: (() -> Unit)? = null
+    var toClose: AutoCloseable? = null
+    kotlin.synchronized(cancelLock) {
+      if (terminated) return
+      terminated = true
+      closedCallback = onClosed
+      onClosed = null
+      toClose = closeable
+      closeable = null
+    }
+    try {
+      val ch = channelRef.get()
+      if (ch != null) {
+        val posted = dispatchToMain {
+          try {
+            if (channelRef.getAndSet(null) != null) {
+              ch.send(frame)
+            }
+          } finally {
+            closedCallback?.invoke()
+          }
+        }
+        if (!posted) {
+          channelRef.set(null)
+          closedCallback?.invoke()
+        }
+      } else {
+        closedCallback?.invoke()
+      }
+    } finally {
+      invokeCloseSafely(toClose)
+    }
+  }
+
+  internal fun close() {
+    val toClose =
+        kotlin.synchronized(cancelLock) {
+          onClosed = null
+          if (terminated) {
+            null
+          } else {
+            terminated = true
+            val current = closeable
+            closeable = null
+            current
+          }
+        }
+    channelRef.set(null)
+    toClose?.close()
+  }
+
+  private inline fun dispatchToMain(crossinline action: () -> Unit): Boolean {
+    if (mainLooper == null || Looper.myLooper() == mainLooper) {
+      action()
+      return true
+    }
+    return mainHandler?.post { action() } == true
+  }
+}
 
 enum class EventEnum(val raw: Int) {
   ONE(0),
@@ -64,8 +609,10 @@ enum class EventEnum(val raw: Int) {
   FOUR_HUNDRED_TWENTY_TWO(4);
 
   companion object {
+    private val pigeonValues = values()
+
     fun ofRaw(raw: Int): EventEnum? {
-      return values().firstOrNull { it.raw == raw }
+      return pigeonValues.getOrNull(raw)
     }
   }
 }
@@ -74,8 +621,10 @@ enum class AnotherEventEnum(val raw: Int) {
   JUST_IN_CASE(0);
 
   companion object {
+    private val pigeonValues = values()
+
     fun ofRaw(raw: Int): AnotherEventEnum? {
-      return values().firstOrNull { it.raw == raw }
+      return pigeonValues.getOrNull(raw)
     }
   }
 }
@@ -223,16 +772,91 @@ data class EventAllNullableTypes(
   }
 
   override fun equals(other: Any?): Boolean {
-    if (other !is EventAllNullableTypes) {
+    if (other == null || other.javaClass != javaClass) {
       return false
     }
     if (this === other) {
       return true
     }
-    return EventChannelTestsPigeonUtils.deepEquals(toList(), other.toList())
+    val other = other as EventAllNullableTypes
+    return EventChannelTestsPigeonUtils.deepEquals(this.aNullableBool, other.aNullableBool) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.aNullableInt, other.aNullableInt) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.aNullableInt64, other.aNullableInt64) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.aNullableDouble, other.aNullableDouble) &&
+        EventChannelTestsPigeonUtils.deepEquals(
+            this.aNullableByteArray, other.aNullableByteArray) &&
+        EventChannelTestsPigeonUtils.deepEquals(
+            this.aNullable4ByteArray, other.aNullable4ByteArray) &&
+        EventChannelTestsPigeonUtils.deepEquals(
+            this.aNullable8ByteArray, other.aNullable8ByteArray) &&
+        EventChannelTestsPigeonUtils.deepEquals(
+            this.aNullableFloatArray, other.aNullableFloatArray) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.aNullableEnum, other.aNullableEnum) &&
+        EventChannelTestsPigeonUtils.deepEquals(
+            this.anotherNullableEnum, other.anotherNullableEnum) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.aNullableString, other.aNullableString) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.aNullableObject, other.aNullableObject) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.allNullableTypes, other.allNullableTypes) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.list, other.list) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.stringList, other.stringList) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.intList, other.intList) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.doubleList, other.doubleList) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.boolList, other.boolList) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.enumList, other.enumList) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.objectList, other.objectList) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.listList, other.listList) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.mapList, other.mapList) &&
+        EventChannelTestsPigeonUtils.deepEquals(
+            this.recursiveClassList, other.recursiveClassList) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.map, other.map) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.stringMap, other.stringMap) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.intMap, other.intMap) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.enumMap, other.enumMap) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.objectMap, other.objectMap) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.listMap, other.listMap) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.mapMap, other.mapMap) &&
+        EventChannelTestsPigeonUtils.deepEquals(this.recursiveClassMap, other.recursiveClassMap)
   }
 
-  override fun hashCode(): Int = toList().hashCode()
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullableBool)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullableInt)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullableInt64)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullableDouble)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullableByteArray)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullable4ByteArray)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullable8ByteArray)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullableFloatArray)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullableEnum)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.anotherNullableEnum)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullableString)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.aNullableObject)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.allNullableTypes)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.list)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.stringList)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.intList)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.doubleList)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.boolList)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.enumList)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.objectList)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.listList)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.mapList)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.recursiveClassList)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.map)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.stringMap)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.intMap)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.enumMap)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.objectMap)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.listMap)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.mapMap)
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.recursiveClassMap)
+    return result
+  }
+
+  override fun toString(): String {
+    return "EventAllNullableTypes(aNullableBool=$aNullableBool, aNullableInt=$aNullableInt, aNullableInt64=$aNullableInt64, aNullableDouble=$aNullableDouble, aNullableByteArray=${aNullableByteArray?.contentToString()}, aNullable4ByteArray=${aNullable4ByteArray?.contentToString()}, aNullable8ByteArray=${aNullable8ByteArray?.contentToString()}, aNullableFloatArray=${aNullableFloatArray?.contentToString()}, aNullableEnum=$aNullableEnum, anotherNullableEnum=$anotherNullableEnum, aNullableString=$aNullableString, aNullableObject=$aNullableObject, allNullableTypes=$allNullableTypes, list=$list, stringList=$stringList, intList=$intList, doubleList=$doubleList, boolList=$boolList, enumList=$enumList, objectList=$objectList, listList=$listList, mapList=$mapList, recursiveClassList=$recursiveClassList, map=$map, stringMap=$stringMap, intMap=$intMap, enumMap=$enumMap, objectMap=$objectMap, listMap=$listMap, mapMap=$mapMap, recursiveClassMap=$recursiveClassMap)"
+  }
 }
 
 /**
@@ -256,16 +880,25 @@ data class IntEvent(val value: Long) : PlatformEvent() {
   }
 
   override fun equals(other: Any?): Boolean {
-    if (other !is IntEvent) {
+    if (other == null || other.javaClass != javaClass) {
       return false
     }
     if (this === other) {
       return true
     }
-    return EventChannelTestsPigeonUtils.deepEquals(toList(), other.toList())
+    val other = other as IntEvent
+    return EventChannelTestsPigeonUtils.deepEquals(this.value, other.value)
   }
 
-  override fun hashCode(): Int = toList().hashCode()
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.value)
+    return result
+  }
+
+  override fun toString(): String {
+    return "IntEvent(value=$value)"
+  }
 }
 
 /** Generated class from Pigeon that represents data sent in messages. */
@@ -284,16 +917,25 @@ data class StringEvent(val value: String) : PlatformEvent() {
   }
 
   override fun equals(other: Any?): Boolean {
-    if (other !is StringEvent) {
+    if (other == null || other.javaClass != javaClass) {
       return false
     }
     if (this === other) {
       return true
     }
-    return EventChannelTestsPigeonUtils.deepEquals(toList(), other.toList())
+    val other = other as StringEvent
+    return EventChannelTestsPigeonUtils.deepEquals(this.value, other.value)
   }
 
-  override fun hashCode(): Int = toList().hashCode()
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.value)
+    return result
+  }
+
+  override fun toString(): String {
+    return "StringEvent(value=$value)"
+  }
 }
 
 /** Generated class from Pigeon that represents data sent in messages. */
@@ -312,16 +954,25 @@ data class BoolEvent(val value: Boolean) : PlatformEvent() {
   }
 
   override fun equals(other: Any?): Boolean {
-    if (other !is BoolEvent) {
+    if (other == null || other.javaClass != javaClass) {
       return false
     }
     if (this === other) {
       return true
     }
-    return EventChannelTestsPigeonUtils.deepEquals(toList(), other.toList())
+    val other = other as BoolEvent
+    return EventChannelTestsPigeonUtils.deepEquals(this.value, other.value)
   }
 
-  override fun hashCode(): Int = toList().hashCode()
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.value)
+    return result
+  }
+
+  override fun toString(): String {
+    return "BoolEvent(value=$value)"
+  }
 }
 
 /** Generated class from Pigeon that represents data sent in messages. */
@@ -340,16 +991,25 @@ data class DoubleEvent(val value: Double) : PlatformEvent() {
   }
 
   override fun equals(other: Any?): Boolean {
-    if (other !is DoubleEvent) {
+    if (other == null || other.javaClass != javaClass) {
       return false
     }
     if (this === other) {
       return true
     }
-    return EventChannelTestsPigeonUtils.deepEquals(toList(), other.toList())
+    val other = other as DoubleEvent
+    return EventChannelTestsPigeonUtils.deepEquals(this.value, other.value)
   }
 
-  override fun hashCode(): Int = toList().hashCode()
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.value)
+    return result
+  }
+
+  override fun toString(): String {
+    return "DoubleEvent(value=$value)"
+  }
 }
 
 /** Generated class from Pigeon that represents data sent in messages. */
@@ -368,16 +1028,25 @@ data class ObjectsEvent(val value: Any) : PlatformEvent() {
   }
 
   override fun equals(other: Any?): Boolean {
-    if (other !is ObjectsEvent) {
+    if (other == null || other.javaClass != javaClass) {
       return false
     }
     if (this === other) {
       return true
     }
-    return EventChannelTestsPigeonUtils.deepEquals(toList(), other.toList())
+    val other = other as ObjectsEvent
+    return EventChannelTestsPigeonUtils.deepEquals(this.value, other.value)
   }
 
-  override fun hashCode(): Int = toList().hashCode()
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.value)
+    return result
+  }
+
+  override fun toString(): String {
+    return "ObjectsEvent(value=$value)"
+  }
 }
 
 /** Generated class from Pigeon that represents data sent in messages. */
@@ -396,16 +1065,25 @@ data class EnumEvent(val value: EventEnum) : PlatformEvent() {
   }
 
   override fun equals(other: Any?): Boolean {
-    if (other !is EnumEvent) {
+    if (other == null || other.javaClass != javaClass) {
       return false
     }
     if (this === other) {
       return true
     }
-    return EventChannelTestsPigeonUtils.deepEquals(toList(), other.toList())
+    val other = other as EnumEvent
+    return EventChannelTestsPigeonUtils.deepEquals(this.value, other.value)
   }
 
-  override fun hashCode(): Int = toList().hashCode()
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.value)
+    return result
+  }
+
+  override fun toString(): String {
+    return "EnumEvent(value=$value)"
+  }
 }
 
 /** Generated class from Pigeon that represents data sent in messages. */
@@ -424,50 +1102,94 @@ data class ClassEvent(val value: EventAllNullableTypes) : PlatformEvent() {
   }
 
   override fun equals(other: Any?): Boolean {
-    if (other !is ClassEvent) {
+    if (other == null || other.javaClass != javaClass) {
       return false
     }
     if (this === other) {
       return true
     }
-    return EventChannelTestsPigeonUtils.deepEquals(toList(), other.toList())
+    val other = other as ClassEvent
+    return EventChannelTestsPigeonUtils.deepEquals(this.value, other.value)
   }
 
-  override fun hashCode(): Int = toList().hashCode()
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + EventChannelTestsPigeonUtils.deepHash(this.value)
+    return result
+  }
+
+  override fun toString(): String {
+    return "ClassEvent(value=$value)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+class EmptyEvent : PlatformEvent() {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): EmptyEvent {
+      return EmptyEvent()
+    }
+  }
+
+  fun toList(): List<Any?> {
+    return listOf()
+  }
+
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    return true
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    return result
+  }
+
+  override fun toString(): String {
+    return "EmptyEvent()"
+  }
 }
 
 private open class EventChannelTestsPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
     return when (type) {
       129.toByte() -> {
-        return (readValue(buffer) as Long?)?.let { EventEnum.ofRaw(it.toInt()) }
+        (readValue(buffer) as Long?)?.let { EventEnum.ofRaw(it.toInt()) }
       }
       130.toByte() -> {
-        return (readValue(buffer) as Long?)?.let { AnotherEventEnum.ofRaw(it.toInt()) }
+        (readValue(buffer) as Long?)?.let { AnotherEventEnum.ofRaw(it.toInt()) }
       }
       131.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let { EventAllNullableTypes.fromList(it) }
+        (readValue(buffer) as? List<Any?>)?.let { EventAllNullableTypes.fromList(it) }
       }
       132.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let { IntEvent.fromList(it) }
+        (readValue(buffer) as? List<Any?>)?.let { IntEvent.fromList(it) }
       }
       133.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let { StringEvent.fromList(it) }
+        (readValue(buffer) as? List<Any?>)?.let { StringEvent.fromList(it) }
       }
       134.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let { BoolEvent.fromList(it) }
+        (readValue(buffer) as? List<Any?>)?.let { BoolEvent.fromList(it) }
       }
       135.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let { DoubleEvent.fromList(it) }
+        (readValue(buffer) as? List<Any?>)?.let { DoubleEvent.fromList(it) }
       }
       136.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let { ObjectsEvent.fromList(it) }
+        (readValue(buffer) as? List<Any?>)?.let { ObjectsEvent.fromList(it) }
       }
       137.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let { EnumEvent.fromList(it) }
+        (readValue(buffer) as? List<Any?>)?.let { EnumEvent.fromList(it) }
       }
       138.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let { ClassEvent.fromList(it) }
+        (readValue(buffer) as? List<Any?>)?.let { ClassEvent.fromList(it) }
+      }
+      139.toByte() -> {
+        (readValue(buffer) as? List<Any?>)?.let { EmptyEvent.fromList(it) }
       }
       else -> super.readValueOfType(type, buffer)
     }
@@ -477,11 +1199,11 @@ private open class EventChannelTestsPigeonCodec : StandardMessageCodec() {
     when (value) {
       is EventEnum -> {
         stream.write(129)
-        writeValue(stream, value.raw)
+        writeValue(stream, value.raw.toLong())
       }
       is AnotherEventEnum -> {
         stream.write(130)
-        writeValue(stream, value.raw)
+        writeValue(stream, value.raw.toLong())
       }
       is EventAllNullableTypes -> {
         stream.write(131)
@@ -515,104 +1237,152 @@ private open class EventChannelTestsPigeonCodec : StandardMessageCodec() {
         stream.write(138)
         writeValue(stream, value.toList())
       }
+      is EmptyEvent -> {
+        stream.write(139)
+        writeValue(stream, value.toList())
+      }
       else -> super.writeValue(stream, value)
     }
   }
 }
 
-val EventChannelTestsPigeonMethodCodec = StandardMethodCodec(EventChannelTestsPigeonCodec())
+/** Generated interface from Pigeon that represents a handler of messages from Flutter. */
+interface StreamHostTestApi {
+  fun streamNumbers(count: Long, start: Long): Flow<Long>
 
-private class EventChannelTestsPigeonStreamHandler<T>(
-    val wrapper: EventChannelTestsPigeonEventChannelWrapper<T>
-) : EventChannel.StreamHandler {
-  var pigeonSink: PigeonEventSink<T>? = null
+  fun streamPlatformEvents(): Flow<PlatformEvent>
 
-  override fun onListen(p0: Any?, sink: EventChannel.EventSink) {
-    pigeonSink = PigeonEventSink<T>(sink)
-    wrapper.onListen(p0, pigeonSink!!)
-  }
+  fun streamNullableInts(): Flow<Long?>
 
-  override fun onCancel(p0: Any?) {
-    pigeonSink = null
-    wrapper.onCancel(p0)
-  }
-}
+  fun streamError(customError: Boolean): Flow<Long>
 
-interface EventChannelTestsPigeonEventChannelWrapper<T> {
-  open fun onListen(p0: Any?, sink: PigeonEventSink<T>) {}
+  fun streamNullableEnumMap(filter: Map<EventEnum?, String?>?): Flow<String?>
 
-  open fun onCancel(p0: Any?) {}
-}
+  fun streamViaCallback(
+      prefix: String,
+      count: Long,
+      sink: EventChannelTestsPigeonEventSink<String>
+  ): AutoCloseable?
 
-class PigeonEventSink<T>(private val sink: EventChannel.EventSink) {
-  fun success(value: T) {
-    sink.success(value)
-  }
+  fun getCancelledStreamCount(): Long
 
-  fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
-    sink.error(errorCode, errorMessage, errorDetails)
-  }
+  fun resetCancelledStreamCount()
 
-  fun endOfStream() {
-    sink.endOfStream()
-  }
-}
-
-abstract class StreamIntsStreamHandler : EventChannelTestsPigeonEventChannelWrapper<Long> {
   companion object {
-    fun register(
-        messenger: BinaryMessenger,
-        streamHandler: StreamIntsStreamHandler,
-        instanceName: String = ""
-    ) {
-      var channelName: String =
-          "dev.flutter.pigeon.pigeon_integration_tests.EventChannelMethods.streamInts"
-      if (instanceName.isNotEmpty()) {
-        channelName += ".$instanceName"
-      }
-      val internalStreamHandler = EventChannelTestsPigeonStreamHandler<Long>(streamHandler)
-      EventChannel(messenger, channelName, EventChannelTestsPigeonMethodCodec)
-          .setStreamHandler(internalStreamHandler)
-    }
-  }
-}
+    private val streamRegistry = EventChannelTestsPigeonStreamRegistry()
 
-abstract class StreamEventsStreamHandler :
-    EventChannelTestsPigeonEventChannelWrapper<PlatformEvent> {
-  companion object {
-    fun register(
-        messenger: BinaryMessenger,
-        streamHandler: StreamEventsStreamHandler,
-        instanceName: String = ""
+    /** The codec used by StreamHostTestApi. */
+    val codec: MessageCodec<Any?> by lazy { EventChannelTestsPigeonCodec() }
+    /**
+     * Sets up an instance of `StreamHostTestApi` to handle messages through the `binaryMessenger`.
+     */
+    @JvmOverloads
+    fun setUp(
+        binaryMessenger: BinaryMessenger,
+        api: StreamHostTestApi?,
+        messageChannelSuffix: String = ""
     ) {
-      var channelName: String =
-          "dev.flutter.pigeon.pigeon_integration_tests.EventChannelMethods.streamEvents"
-      if (instanceName.isNotEmpty()) {
-        channelName += ".$instanceName"
+      val separatedMessageChannelSuffix =
+          if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+      streamRegistry.setUpFlowChannel(
+          binaryMessenger,
+          "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamNumbers$separatedMessageChannelSuffix",
+          codec,
+          if (api == null) null
+          else
+              { request ->
+                val countArg = request[2] as Long
+                val startArg = request[3] as Long
+                api.streamNumbers(countArg, startArg)
+              },
+      )
+      streamRegistry.setUpFlowChannel(
+          binaryMessenger,
+          "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamPlatformEvents$separatedMessageChannelSuffix",
+          codec,
+          if (api == null) null else { _ -> api.streamPlatformEvents() },
+      )
+      streamRegistry.setUpFlowChannel(
+          binaryMessenger,
+          "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamNullableInts$separatedMessageChannelSuffix",
+          codec,
+          if (api == null) null else { _ -> api.streamNullableInts() },
+      )
+      streamRegistry.setUpFlowChannel(
+          binaryMessenger,
+          "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamError$separatedMessageChannelSuffix",
+          codec,
+          if (api == null) null
+          else
+              { request ->
+                val customErrorArg = request[2] as Boolean
+                api.streamError(customErrorArg)
+              },
+      )
+      streamRegistry.setUpFlowChannel(
+          binaryMessenger,
+          "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamNullableEnumMap$separatedMessageChannelSuffix",
+          codec,
+          if (api == null) null
+          else
+              { request ->
+                val filterArg = request[2] as Map<EventEnum?, String?>?
+                api.streamNullableEnumMap(filterArg)
+              },
+      )
+      streamRegistry.setUpCallbackChannel<String>(
+          binaryMessenger,
+          "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamViaCallback$separatedMessageChannelSuffix",
+          codec,
+          if (api == null) null
+          else
+              { request, sink ->
+                val prefixArg = request[2] as String
+                val countArg = request[3] as Long
+                api.streamViaCallback(prefixArg, countArg, sink)
+              },
+      )
+      run {
+        val channel =
+            BasicMessageChannel<Any?>(
+                binaryMessenger,
+                "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.getCancelledStreamCount$separatedMessageChannelSuffix",
+                codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> =
+                try {
+                  listOf(api.getCancelledStreamCount())
+                } catch (exception: Throwable) {
+                  EventChannelTestsPigeonUtils.wrapError(exception)
+                }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
       }
-      val internalStreamHandler = EventChannelTestsPigeonStreamHandler<PlatformEvent>(streamHandler)
-      EventChannel(messenger, channelName, EventChannelTestsPigeonMethodCodec)
-          .setStreamHandler(internalStreamHandler)
-    }
-  }
-}
-
-abstract class StreamConsistentNumbersStreamHandler :
-    EventChannelTestsPigeonEventChannelWrapper<Long> {
-  companion object {
-    fun register(
-        messenger: BinaryMessenger,
-        streamHandler: StreamConsistentNumbersStreamHandler,
-        instanceName: String = ""
-    ) {
-      var channelName: String =
-          "dev.flutter.pigeon.pigeon_integration_tests.EventChannelMethods.streamConsistentNumbers"
-      if (instanceName.isNotEmpty()) {
-        channelName += ".$instanceName"
+      run {
+        val channel =
+            BasicMessageChannel<Any?>(
+                binaryMessenger,
+                "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.resetCancelledStreamCount$separatedMessageChannelSuffix",
+                codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> =
+                try {
+                  api.resetCancelledStreamCount()
+                  listOf(null)
+                } catch (exception: Throwable) {
+                  EventChannelTestsPigeonUtils.wrapError(exception)
+                }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
       }
-      val internalStreamHandler = EventChannelTestsPigeonStreamHandler<Long>(streamHandler)
-      EventChannel(messenger, channelName, EventChannelTestsPigeonMethodCodec)
-          .setStreamHandler(internalStreamHandler)
     }
   }
 }

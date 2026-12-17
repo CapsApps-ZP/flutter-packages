@@ -1,7 +1,24 @@
 ## NEXT
 
-* Updates minimum supported SDK version to Flutter 3.29/Dart 3.7.
-* Updates README to reflect that only Android API 24+ is supported.
+* Updates minimum supported SDK version to Flutter 3.44/Dart 3.12.
+
+## 4.14.1
+
+* Adds documentation for `NavigationDelegate` callback parameters.
+
+## 4.14.0
+
+* Add method to retrieve cookies. See `WebViewCookieManager.getCookies`.
+* Updates minimum supported SDK version to Flutter 3.38/Dart 3.10.
+
+## 4.13.1
+
+* Fixes HTML in legacy dartdocs.
+* Updates minimum supported SDK version to Flutter 3.32/Dart 3.8.
+* Updates README to reflect currently supported OS versions for the latest
+  versions of the endorsed platform implementations.
+  * Applications built with older versions of Flutter will continue to
+    use compatible versions of the platform implementations.
 
 ## 4.13.0
 

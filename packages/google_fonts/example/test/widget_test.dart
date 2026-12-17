@@ -2,26 +2,22 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:material_ui/material_ui.dart';
 
 // Consider `flutter test --no-test-assets` if assets are not required.
 void main() {
   testWidgets('Can specify text style', (WidgetTester tester) async {
-    await tester.pumpWidget(
-      MaterialApp(home: Text('Hello', style: GoogleFonts.aBeeZee())),
-    );
+    await tester.pumpWidget(MaterialApp(home: Text('Hello', style: GoogleFonts.aBeeZee())));
   });
 
   testWidgets('Can specify text theme', (WidgetTester tester) async {
-    final ThemeData baseTheme = ThemeData.dark();
+    final baseTheme = ThemeData.dark();
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: baseTheme.copyWith(
-          textTheme: GoogleFonts.aBeeZeeTextTheme(baseTheme.textTheme),
-        ),
+        theme: baseTheme.copyWith(textTheme: GoogleFonts.aBeeZeeTextTheme(baseTheme.textTheme)),
       ),
     );
   });

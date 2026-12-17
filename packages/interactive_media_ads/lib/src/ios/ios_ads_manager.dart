@@ -20,9 +20,7 @@ class IOSAdsManager extends PlatformAdsManager {
       super(
         adCuePoints: List<Duration>.unmodifiable(
           manager.adCuePoints.map((double seconds) {
-            return Duration(
-              milliseconds: (seconds * Duration.millisecondsPerSecond).round(),
-            );
+            return Duration(milliseconds: (seconds * Duration.millisecondsPerSecond).round());
           }),
         ),
       );
@@ -45,10 +43,9 @@ class IOSAdsManager extends PlatformAdsManager {
   Future<void> init({PlatformAdsRenderingSettings? settings}) {
     IMAAdsRenderingSettings? nativeSettings;
     if (settings != null) {
-      nativeSettings =
-          settings is IOSAdsRenderingSettings
-              ? settings.nativeSettings
-              : IOSAdsRenderingSettings(settings.params).nativeSettings;
+      nativeSettings = settings is IOSAdsRenderingSettings
+          ? settings.nativeSettings
+          : IOSAdsRenderingSettings(settings.params).nativeSettings;
     }
 
     return _manager.initialize(nativeSettings);
@@ -56,10 +53,9 @@ class IOSAdsManager extends PlatformAdsManager {
 
   @override
   Future<void> setAdsManagerDelegate(PlatformAdsManagerDelegate delegate) {
-    final IOSAdsManagerDelegate platformDelegate =
-        delegate is IOSAdsManagerDelegate
-            ? delegate
-            : IOSAdsManagerDelegate(delegate.params);
+    final IOSAdsManagerDelegate platformDelegate = delegate is IOSAdsManagerDelegate
+        ? delegate
+        : IOSAdsManagerDelegate(delegate.params);
     _delegate = platformDelegate;
     return _manager.setDelegate(platformDelegate.delegate);
   }

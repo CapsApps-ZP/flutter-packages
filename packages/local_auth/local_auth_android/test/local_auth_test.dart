@@ -2,7 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:local_auth_android/local_auth_android.dart';
 import 'package:local_auth_android/src/messages.g.dart';
@@ -66,10 +65,7 @@ void main() {
   group('getEnrolledBiometrics', () {
     test('translates values', () async {
       when(api.getEnrolledBiometrics()).thenAnswer(
-        (_) async => <AuthClassification>[
-          AuthClassification.weak,
-          AuthClassification.strong,
-        ],
+        (_) async => <AuthClassification>[AuthClassification.weak, AuthClassification.strong],
       );
 
       final List<BiometricType> result = await plugin.getEnrolledBiometrics();
@@ -78,193 +74,134 @@ void main() {
     });
 
     test('handles empty', () async {
-      when(
-        api.getEnrolledBiometrics(),
-      ).thenAnswer((_) async => <AuthClassification>[]);
+      when(api.getEnrolledBiometrics()).thenAnswer((_) async => <AuthClassification>[]);
 
       final List<BiometricType> result = await plugin.getEnrolledBiometrics();
 
       expect(result, <BiometricType>[]);
     });
+
+    test('throws no UI for null', () async {
+      when(api.getEnrolledBiometrics()).thenAnswer((_) async => null);
+
+      expect(
+        () async => plugin.getEnrolledBiometrics(),
+        throwsA(
+          isA<LocalAuthException>().having(
+            (LocalAuthException e) => e.code,
+            'code',
+            LocalAuthExceptionCode.uiUnavailable,
+          ),
+        ),
+      );
+    });
   });
 
   group('authenticate', () {
     group('strings', () {
+      test('default getters return English fallback strings', () {
+        expect(androidSignInHint, 'Verify identity');
+        expect(androidCancelButton, 'Cancel');
+        expect(androidSignInTitle, 'Authentication required');
+      });
+
       test('passes default values when nothing is provided', () async {
         when(
           api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.success);
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.success));
 
-        const String reason = 'test reason';
-        await plugin.authenticate(
-          localizedReason: reason,
-          authMessages: <AuthMessages>[],
-        );
+        const reason = 'test reason';
+        await plugin.authenticate(localizedReason: reason, authMessages: <AuthMessages>[]);
 
-        final VerificationResult result = verify(
-          api.authenticate(any, captureAny),
-        );
-        final AuthStrings strings = result.captured[0] as AuthStrings;
+        final VerificationResult result = verify(api.authenticate(any, captureAny));
+        final strings = result.captured[0] as AuthStrings;
         expect(strings.reason, reason);
         // These should all be the default values from
         // auth_messages_android.dart
-        expect(strings.biometricHint, androidBiometricHint);
-        expect(strings.biometricNotRecognized, androidBiometricNotRecognized);
-        expect(strings.biometricRequiredTitle, androidBiometricRequiredTitle);
+        expect(strings.signInHint, androidSignInHint);
         expect(strings.cancelButton, androidCancelButton);
-        expect(
-          strings.deviceCredentialsRequiredTitle,
-          androidDeviceCredentialsRequiredTitle,
-        );
-        expect(
-          strings.deviceCredentialsSetupDescription,
-          androidDeviceCredentialsSetupDescription,
-        );
-        expect(strings.goToSettingsButton, goToSettings);
-        expect(strings.goToSettingsDescription, androidGoToSettingsDescription);
         expect(strings.signInTitle, androidSignInTitle);
       });
 
-      test(
-        'passes default values when only other platform values are provided',
-        () async {
-          when(
-            api.authenticate(any, any),
-          ).thenAnswer((_) async => AuthResult.success);
+      test('passes default values when only other platform values are provided', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.success));
 
-          const String reason = 'test reason';
-          await plugin.authenticate(
-            localizedReason: reason,
-            authMessages: <AuthMessages>[AnotherPlatformAuthMessages()],
-          );
+        const reason = 'test reason';
+        await plugin.authenticate(
+          localizedReason: reason,
+          authMessages: <AuthMessages>[AnotherPlatformAuthMessages()],
+        );
 
-          final VerificationResult result = verify(
-            api.authenticate(any, captureAny),
-          );
-          final AuthStrings strings = result.captured[0] as AuthStrings;
-          expect(strings.reason, reason);
-          // These should all be the default values from
-          // auth_messages_android.dart
-          expect(strings.biometricHint, androidBiometricHint);
-          expect(strings.biometricNotRecognized, androidBiometricNotRecognized);
-          expect(strings.biometricRequiredTitle, androidBiometricRequiredTitle);
-          expect(strings.cancelButton, androidCancelButton);
-          expect(
-            strings.deviceCredentialsRequiredTitle,
-            androidDeviceCredentialsRequiredTitle,
-          );
-          expect(
-            strings.deviceCredentialsSetupDescription,
-            androidDeviceCredentialsSetupDescription,
-          );
-          expect(strings.goToSettingsButton, goToSettings);
-          expect(
-            strings.goToSettingsDescription,
-            androidGoToSettingsDescription,
-          );
-          expect(strings.signInTitle, androidSignInTitle);
-        },
-      );
+        final VerificationResult result = verify(api.authenticate(any, captureAny));
+        final strings = result.captured[0] as AuthStrings;
+        expect(strings.reason, reason);
+        // These should all be the default values from
+        // auth_messages_android.dart
+        expect(strings.signInHint, androidSignInHint);
+        expect(strings.cancelButton, androidCancelButton);
+        expect(strings.signInTitle, androidSignInTitle);
+      });
 
       test('passes all non-default values correctly', () async {
         when(
           api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.success);
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.success));
 
         // These are arbitrary values; all that matters is that:
         // - they are different from the defaults, and
         // - they are different from each other.
-        const String reason = 'A';
-        const String hint = 'B';
-        const String bioNotRecognized = 'C';
-        const String bioRequired = 'D';
-        const String cancel = 'E';
-        const String credentialsRequired = 'F';
-        const String credentialsSetup = 'G';
-        const String goButton = 'H';
-        const String goDescription = 'I';
-        const String signInTitle = 'J';
+        const reason = 'A';
+        const hint = 'B';
+        const cancel = 'C';
+        const signInTitle = 'D';
         await plugin.authenticate(
           localizedReason: reason,
           authMessages: <AuthMessages>[
             const AndroidAuthMessages(
-              biometricHint: hint,
-              biometricNotRecognized: bioNotRecognized,
-              biometricRequiredTitle: bioRequired,
+              signInHint: hint,
               cancelButton: cancel,
-              deviceCredentialsRequiredTitle: credentialsRequired,
-              deviceCredentialsSetupDescription: credentialsSetup,
-              goToSettingsButton: goButton,
-              goToSettingsDescription: goDescription,
               signInTitle: signInTitle,
             ),
             AnotherPlatformAuthMessages(),
           ],
         );
 
-        final VerificationResult result = verify(
-          api.authenticate(any, captureAny),
-        );
-        final AuthStrings strings = result.captured[0] as AuthStrings;
+        final VerificationResult result = verify(api.authenticate(any, captureAny));
+        final strings = result.captured[0] as AuthStrings;
         expect(strings.reason, reason);
-        expect(strings.biometricHint, hint);
-        expect(strings.biometricNotRecognized, bioNotRecognized);
-        expect(strings.biometricRequiredTitle, bioRequired);
+        expect(strings.signInHint, hint);
         expect(strings.cancelButton, cancel);
-        expect(strings.deviceCredentialsRequiredTitle, credentialsRequired);
-        expect(strings.deviceCredentialsSetupDescription, credentialsSetup);
-        expect(strings.goToSettingsButton, goButton);
-        expect(strings.goToSettingsDescription, goDescription);
         expect(strings.signInTitle, signInTitle);
       });
 
       test('passes provided messages with default fallbacks', () async {
         when(
           api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.success);
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.success));
 
         // These are arbitrary values; all that matters is that:
         // - they are different from the defaults, and
         // - they are different from each other.
-        const String reason = 'A';
-        const String hint = 'B';
-        const String bioNotRecognized = 'C';
-        const String bioRequired = 'D';
-        const String cancel = 'E';
+        const reason = 'A';
+        const hint = 'B';
+        const cancel = 'C';
         await plugin.authenticate(
           localizedReason: reason,
           authMessages: <AuthMessages>[
-            const AndroidAuthMessages(
-              biometricHint: hint,
-              biometricNotRecognized: bioNotRecognized,
-              biometricRequiredTitle: bioRequired,
-              cancelButton: cancel,
-            ),
+            const AndroidAuthMessages(signInHint: hint, cancelButton: cancel),
           ],
         );
 
-        final VerificationResult result = verify(
-          api.authenticate(any, captureAny),
-        );
-        final AuthStrings strings = result.captured[0] as AuthStrings;
+        final VerificationResult result = verify(api.authenticate(any, captureAny));
+        final strings = result.captured[0] as AuthStrings;
         expect(strings.reason, reason);
         // These should all be the provided values.
-        expect(strings.biometricHint, hint);
-        expect(strings.biometricNotRecognized, bioNotRecognized);
-        expect(strings.biometricRequiredTitle, bioRequired);
+        expect(strings.signInHint, hint);
         expect(strings.cancelButton, cancel);
         // These were non set, so should all be the default values from
         // auth_messages_android.dart
-        expect(
-          strings.deviceCredentialsRequiredTitle,
-          androidDeviceCredentialsRequiredTitle,
-        );
-        expect(
-          strings.deviceCredentialsSetupDescription,
-          androidDeviceCredentialsSetupDescription,
-        );
-        expect(strings.goToSettingsButton, goToSettings);
-        expect(strings.goToSettingsDescription, androidGoToSettingsDescription);
         expect(strings.signInTitle, androidSignInTitle);
       });
     });
@@ -273,27 +210,21 @@ void main() {
       test('passes default values', () async {
         when(
           api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.success);
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.success));
 
-        await plugin.authenticate(
-          localizedReason: 'reason',
-          authMessages: <AuthMessages>[],
-        );
+        await plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]);
 
-        final VerificationResult result = verify(
-          api.authenticate(captureAny, any),
-        );
-        final AuthOptions options = result.captured[0] as AuthOptions;
+        final VerificationResult result = verify(api.authenticate(captureAny, any));
+        final options = result.captured[0] as AuthOptions;
         expect(options.biometricOnly, false);
         expect(options.sensitiveTransaction, true);
         expect(options.sticky, false);
-        expect(options.useErrorDialgs, true);
       });
 
       test('passes provided non-default values', () async {
         when(
           api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.success);
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.success));
 
         await plugin.authenticate(
           localizedReason: 'reason',
@@ -302,18 +233,14 @@ void main() {
             biometricOnly: true,
             sensitiveTransaction: false,
             stickyAuth: true,
-            useErrorDialogs: false,
           ),
         );
 
-        final VerificationResult result = verify(
-          api.authenticate(captureAny, any),
-        );
-        final AuthOptions options = result.captured[0] as AuthOptions;
+        final VerificationResult result = verify(api.authenticate(captureAny, any));
+        final options = result.captured[0] as AuthOptions;
         expect(options.biometricOnly, true);
         expect(options.sensitiveTransaction, false);
         expect(options.sticky, true);
-        expect(options.useErrorDialgs, false);
       });
     });
 
@@ -321,7 +248,7 @@ void main() {
       test('handles success', () async {
         when(
           api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.success);
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.success));
 
         final bool result = await plugin.authenticate(
           localizedReason: 'reason',
@@ -331,197 +258,310 @@ void main() {
         expect(result, true);
       });
 
-      test('handles failure', () async {
+      test('converts negativeButton to userCanceled LocalAuthException', () async {
         when(
           api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.failure);
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.negativeButton));
 
-        final bool result = await plugin.authenticate(
-          localizedReason: 'reason',
-          authMessages: <AuthMessages>[],
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.userCanceled,
+            ),
+          ),
         );
+      });
 
-        expect(result, false);
+      test('converts userCanceled to userCanceled LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.userCanceled));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.userCanceled,
+            ),
+          ),
+        );
+      });
+
+      test('converts systemCanceled to systemCanceled LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.systemCanceled));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.systemCanceled,
+            ),
+          ),
+        );
+      });
+
+      test('converts timeout to timeout LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.timeout));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.timeout,
+            ),
+          ),
+        );
+      });
+
+      test('converts alreadyInProgress to authInProgress LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.alreadyInProgress));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.authInProgress,
+            ),
+          ),
+        );
+      });
+
+      test('converts noActivity to uiUnavailable LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.noActivity));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.uiUnavailable,
+            ),
+          ),
+        );
+      });
+
+      test('converts notFragmentActivity to uiUnavailable LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.notFragmentActivity));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.uiUnavailable,
+            ),
+          ),
+        );
+      });
+
+      test('converts noCredentials to noCredentialsSet LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.noCredentials));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.noCredentialsSet,
+            ),
+          ),
+        );
+      });
+
+      test('converts noHardware to noBiometricHardware LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.noHardware));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.noBiometricHardware,
+            ),
+          ),
+        );
       });
 
       test(
-        'converts errorAlreadyInProgress to legacy PlatformException',
+        'converts hardwareUnavailable to biometricHardwareTemporarilyUnavailable LocalAuthException',
         () async {
           when(
             api.authenticate(any, any),
-          ).thenAnswer((_) async => AuthResult.errorAlreadyInProgress);
+          ).thenAnswer((_) async => AuthResult(code: AuthResultCode.hardwareUnavailable));
 
           expect(
-            () async => plugin.authenticate(
-              localizedReason: 'reason',
-              authMessages: <AuthMessages>[],
-            ),
+            () async =>
+                plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
             throwsA(
-              isA<PlatformException>()
-                  .having(
-                    (PlatformException e) => e.code,
-                    'code',
-                    'auth_in_progress',
-                  )
-                  .having(
-                    (PlatformException e) => e.message,
-                    'message',
-                    'Authentication in progress',
-                  ),
+              isA<LocalAuthException>().having(
+                (LocalAuthException e) => e.code,
+                'code',
+                LocalAuthExceptionCode.biometricHardwareTemporarilyUnavailable,
+              ),
             ),
           );
         },
       );
 
-      test('converts errorNoActivity to legacy PlatformException', () async {
+      test('converts notEnrolled to noBiometricsEnrolled LocalAuthException', () async {
         when(
           api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.errorNoActivity);
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.notEnrolled));
 
         expect(
-          () async => plugin.authenticate(
-            localizedReason: 'reason',
-            authMessages: <AuthMessages>[],
-          ),
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
           throwsA(
-            isA<PlatformException>()
-                .having((PlatformException e) => e.code, 'code', 'no_activity')
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.noBiometricsEnrolled,
+            ),
+          ),
+        );
+      });
+
+      test('converts lockedOutTemporarily to temporaryLockout LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.lockedOutTemporarily));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.temporaryLockout,
+            ),
+          ),
+        );
+      });
+
+      test('converts lockedOutPermanently to biometricLockout LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.lockedOutPermanently));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>().having(
+              (LocalAuthException e) => e.code,
+              'code',
+              LocalAuthExceptionCode.biometricLockout,
+            ),
+          ),
+        );
+      });
+
+      test('converts noSpace to deviceError LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.noSpace));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>()
                 .having(
-                  (PlatformException e) => e.message,
-                  'message',
-                  'local_auth plugin requires a foreground activity',
+                  (LocalAuthException e) => e.code,
+                  'code',
+                  LocalAuthExceptionCode.deviceError,
+                )
+                .having(
+                  (LocalAuthException e) => e.description,
+                  'description',
+                  startsWith('Not enough space available:'),
+                ),
+          ),
+        );
+      });
+
+      test('converts securityUpdateRequired to deviceError LocalAuthException', () async {
+        when(
+          api.authenticate(any, any),
+        ).thenAnswer((_) async => AuthResult(code: AuthResultCode.securityUpdateRequired));
+
+        expect(
+          () async =>
+              plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
+          throwsA(
+            isA<LocalAuthException>()
+                .having(
+                  (LocalAuthException e) => e.code,
+                  'code',
+                  LocalAuthExceptionCode.deviceError,
+                )
+                .having(
+                  (LocalAuthException e) => e.description,
+                  'description',
+                  startsWith('Security update required:'),
                 ),
           ),
         );
       });
 
       test(
-        'converts errorNotFragmentActivity to legacy PlatformException',
+        'converts unknownError to unknownError LocalAuthException, passing error message',
         () async {
-          when(
-            api.authenticate(any, any),
-          ).thenAnswer((_) async => AuthResult.errorNotFragmentActivity);
-
-          expect(
-            () async => plugin.authenticate(
-              localizedReason: 'reason',
-              authMessages: <AuthMessages>[],
-            ),
-            throwsA(
-              isA<PlatformException>()
-                  .having(
-                    (PlatformException e) => e.code,
-                    'code',
-                    'no_fragment_activity',
-                  )
-                  .having(
-                    (PlatformException e) => e.message,
-                    'message',
-                    'local_auth plugin requires activity to be a FragmentActivity.',
-                  ),
-            ),
+          const errorMessage = 'Some error message';
+          when(api.authenticate(any, any)).thenAnswer(
+            (_) async => AuthResult(code: AuthResultCode.unknownError, errorMessage: errorMessage),
           );
-        },
-      );
-
-      test('converts errorNotAvailable to legacy PlatformException', () async {
-        when(
-          api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.errorNotAvailable);
-
-        expect(
-          () async => plugin.authenticate(
-            localizedReason: 'reason',
-            authMessages: <AuthMessages>[],
-          ),
-          throwsA(
-            isA<PlatformException>()
-                .having((PlatformException e) => e.code, 'code', 'NotAvailable')
-                .having(
-                  (PlatformException e) => e.message,
-                  'message',
-                  'Security credentials not available.',
-                ),
-          ),
-        );
-      });
-
-      test('converts errorNotEnrolled to legacy PlatformException', () async {
-        when(
-          api.authenticate(any, any),
-        ).thenAnswer((_) async => AuthResult.errorNotEnrolled);
-
-        expect(
-          () async => plugin.authenticate(
-            localizedReason: 'reason',
-            authMessages: <AuthMessages>[],
-          ),
-          throwsA(
-            isA<PlatformException>()
-                .having((PlatformException e) => e.code, 'code', 'NotEnrolled')
-                .having(
-                  (PlatformException e) => e.message,
-                  'message',
-                  'No Biometrics enrolled on this device.',
-                ),
-          ),
-        );
-      });
-
-      test(
-        'converts errorLockedOutTemporarily to legacy PlatformException',
-        () async {
-          when(
-            api.authenticate(any, any),
-          ).thenAnswer((_) async => AuthResult.errorLockedOutTemporarily);
 
           expect(
-            () async => plugin.authenticate(
-              localizedReason: 'reason',
-              authMessages: <AuthMessages>[],
-            ),
+            () async =>
+                plugin.authenticate(localizedReason: 'reason', authMessages: <AuthMessages>[]),
             throwsA(
-              isA<PlatformException>()
-                  .having((PlatformException e) => e.code, 'code', 'LockedOut')
+              isA<LocalAuthException>()
                   .having(
-                    (PlatformException e) => e.message,
-                    'message',
-                    'The operation was canceled because the API is locked out '
-                        'due to too many attempts. This occurs after 5 failed '
-                        'attempts, and lasts for 30 seconds.',
-                  ),
-            ),
-          );
-        },
-      );
-
-      test(
-        'converts errorLockedOutPermanently to legacy PlatformException',
-        () async {
-          when(
-            api.authenticate(any, any),
-          ).thenAnswer((_) async => AuthResult.errorLockedOutPermanently);
-
-          expect(
-            () async => plugin.authenticate(
-              localizedReason: 'reason',
-              authMessages: <AuthMessages>[],
-            ),
-            throwsA(
-              isA<PlatformException>()
-                  .having(
-                    (PlatformException e) => e.code,
+                    (LocalAuthException e) => e.code,
                     'code',
-                    'PermanentlyLockedOut',
+                    LocalAuthExceptionCode.unknownError,
                   )
-                  .having(
-                    (PlatformException e) => e.message,
-                    'message',
-                    'The operation was canceled because ERROR_LOCKOUT occurred '
-                        'too many times. Biometric authentication is disabled '
-                        'until the user unlocks with strong '
-                        'authentication (PIN/Pattern/Password)',
-                  ),
+                  .having((LocalAuthException e) => e.description, 'description', errorMessage),
             ),
           );
         },

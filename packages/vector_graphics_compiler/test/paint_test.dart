@@ -7,24 +7,21 @@ import 'package:vector_graphics_compiler/vector_graphics_compiler.dart';
 
 void main() {
   test('Color tests', () {
-    expect(
-      const Color.fromRGBO(10, 15, 20, .1),
-      const Color.fromARGB(25, 10, 15, 20),
-    );
+    expect(const Color.fromRGBO(10, 15, 20, .1), const Color.fromARGB(25, 10, 15, 20));
 
     expect(
       const Color.fromARGB(255, 10, 15, 20).withOpacity(.1),
       const Color.fromARGB(25, 10, 15, 20),
     );
 
-    const Color testColor = Color(0xFFABCDEF);
+    const testColor = Color(0xFFABCDEF);
     expect(testColor.r, 0xAB);
     expect(testColor.g, 0xCD);
     expect(testColor.b, 0xEF);
   });
 
   test('LinearGradient can be converted to local coordinates', () {
-    const LinearGradient gradient = LinearGradient(
+    const gradient = LinearGradient(
       id: 'test',
       from: Point.zero,
       to: Point(1, 1),
@@ -44,7 +41,7 @@ void main() {
   });
 
   test('LinearGradient applied bounds with userSpaceOnUse', () {
-    const LinearGradient gradient = LinearGradient(
+    const gradient = LinearGradient(
       id: 'test',
       from: Point.zero,
       to: Point(1, 1),
@@ -65,7 +62,7 @@ void main() {
   });
 
   test('LinearGradient applied bounds with userSpaceOnUse and transformed', () {
-    final LinearGradient gradient = LinearGradient(
+    final gradient = LinearGradient(
       id: 'test',
       from: Point.zero,
       to: const Point(1, 1),
@@ -86,7 +83,7 @@ void main() {
   });
 
   test('RadialGradient can be converted to local coordinates', () {
-    const RadialGradient gradient = RadialGradient(
+    const gradient = RadialGradient(
       id: 'test',
       center: Point(0.5, 0.5),
       radius: 10,
@@ -114,7 +111,7 @@ void main() {
   });
 
   test('RadialGradient applied bounds with userSpaceOnUse', () {
-    const RadialGradient gradient = RadialGradient(
+    const gradient = RadialGradient(
       id: 'test',
       center: Point(0.5, 0.5),
       radius: 10,
@@ -134,5 +131,27 @@ void main() {
     expect(transformed.center, const Point(0.5, 0.5));
     expect(transformed.focalPoint, const Point(0.6, 0.6));
     expect(transformed.transform, AffineMatrix.identity);
+  });
+
+  test('Paint applyBounds and toString preserve filterBlurX and filterBlurY', () {
+    const gradient = LinearGradient(
+      id: 'test',
+      from: Point.zero,
+      to: Point(1, 1),
+      colors: <Color>[Color.opaqueBlack, Color(0xFFABCDEF)],
+      tileMode: TileMode.mirror,
+      offsets: <double>[0.0, 1.0],
+      transform: AffineMatrix.identity,
+    );
+    const paint = Paint(fill: Fill(shader: gradient), filterBlurX: 4.0, filterBlurY: 8.0);
+
+    final Paint bounded = paint.applyBounds(
+      const Rect.fromLTWH(5, 5, 100, 100),
+      AffineMatrix.identity,
+    );
+    expect(bounded.filterBlurX, 4.0);
+    expect(bounded.filterBlurY, 8.0);
+    expect(bounded.toString(), contains('filterBlurX: 4.0'));
+    expect(bounded.toString(), contains('filterBlurY: 8.0'));
   });
 }

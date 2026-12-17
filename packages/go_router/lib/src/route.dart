@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+// ignore_for_file: doc_directive_unknown
+
 import 'dart:async';
 
 import 'package:collection/collection.dart';
@@ -13,17 +15,16 @@ import 'package:meta/meta.dart' as meta;
 
 import 'configuration.dart';
 import 'match.dart';
+import 'misc/active_branch_scope.dart';
 import 'path_utils.dart';
 import 'router.dart';
 import 'state.dart';
 
 /// The page builder for [GoRoute].
-typedef GoRouterPageBuilder =
-    Page<dynamic> Function(BuildContext context, GoRouterState state);
+typedef GoRouterPageBuilder = Page<dynamic> Function(BuildContext context, GoRouterState state);
 
 /// The widget builder for [GoRoute].
-typedef GoRouterWidgetBuilder =
-    Widget Function(BuildContext context, GoRouterState state);
+typedef GoRouterWidgetBuilder = Widget Function(BuildContext context, GoRouterState state);
 
 /// The widget builder for [ShellRoute].
 typedef ShellRouteBuilder =
@@ -31,11 +32,7 @@ typedef ShellRouteBuilder =
 
 /// The page builder for [ShellRoute].
 typedef ShellRoutePageBuilder =
-    Page<dynamic> Function(
-      BuildContext context,
-      GoRouterState state,
-      Widget child,
-    );
+    Page<dynamic> Function(BuildContext context, GoRouterState state, Widget child);
 
 /// The widget builder for [StatefulShellRoute].
 typedef StatefulShellRouteBuilder =
@@ -67,8 +64,7 @@ typedef NavigatorBuilder =
 ///
 /// If the return value is true or the future resolve to true, the route will
 /// exit as usual. Otherwise, the operation will abort.
-typedef ExitCallback =
-    FutureOr<bool> Function(BuildContext context, GoRouterState state);
+typedef ExitCallback = FutureOr<bool> Function(BuildContext context, GoRouterState state);
 
 /// The base class for [GoRoute] and [ShellRoute].
 ///
@@ -160,6 +156,7 @@ typedef ExitCallback =
 abstract class RouteBase with Diagnosticable {
   const RouteBase._({
     this.redirect,
+    this.metadata,
     required this.routes,
     required this.parentNavigatorKey,
   });
@@ -230,12 +227,21 @@ abstract class RouteBase with Diagnosticable {
   /// Navigator instead of the nearest ShellRoute ancestor.
   final GlobalKey<NavigatorState>? parentNavigatorKey;
 
+  /// Application-defined metadata associated with this route.
+  ///
+  /// This can be used to attach static information that is useful while
+  /// building the matched page, such as analytics labels, page titles,
+  /// permissions, or feature flags. The merged metadata for the current match
+  /// is available from [GoRouterState.metadata].
+  ///
+  /// Metadata is inherited from parent routes and child route values override
+  /// parent values with the same key.
+  final Map<String, dynamic>? metadata;
+
   /// Builds a lists containing the provided routes along with all their
   /// descendant [routes].
   static Iterable<RouteBase> routesRecursively(Iterable<RouteBase> routes) {
-    return routes.expand(
-      (RouteBase e) => <RouteBase>[e, ...routesRecursively(e.routes)],
-    );
+    return routes.expand((RouteBase e) => <RouteBase>[e, ...routesRecursively(e.routes)]);
   }
 
   @override
@@ -243,10 +249,7 @@ abstract class RouteBase with Diagnosticable {
     super.debugFillProperties(properties);
     if (parentNavigatorKey != null) {
       properties.add(
-        DiagnosticsProperty<GlobalKey<NavigatorState>>(
-          'parentNavKey',
-          parentNavigatorKey,
-        ),
+        DiagnosticsProperty<GlobalKey<NavigatorState>>('parentNavKey', parentNavigatorKey),
       );
     }
   }
@@ -279,6 +282,7 @@ class GoRoute extends RouteBase {
     this.pageBuilder,
     super.parentNavigatorKey,
     super.redirect,
+    super.metadata,
     this.onExit,
     this.caseSensitive = true,
     super.routes = const <RouteBase>[],
@@ -294,11 +298,7 @@ class GoRoute extends RouteBase {
        ),
        super._() {
     // cache the path regexp and parameters
-    _pathRE = patternToRegExp(
-      path,
-      pathParameters,
-      caseSensitive: caseSensitive,
-    );
+    _pathRE = patternToRegExp(path, pathParameters, caseSensitive: caseSensitive);
   }
 
   /// Whether this [GoRoute] only redirects to another route.
@@ -360,6 +360,18 @@ class GoRoute extends RouteBase {
   /// matches all URIs start with `/family/...`, e.g. `/family/123`,
   /// `/family/456` and etc. The parameter values are stored in [GoRouterState]
   /// that are passed into [pageBuilder] and [builder].
+  ///
+  /// A path parameter may optionally be constrained to a regular expression
+  /// by appending the expression in parentheses after the parameter name:
+  /// `:paramName(regex)`.
+  ///
+  /// {@example /example/lib/path_parameter_regex.dart}
+  ///
+  /// The path matches `/users/42` but not `/users/settings`. If a path segment
+  /// does not satisfy the regular expression, route matching continues with
+  /// other route candidates.
+  ///
+  /// The regular expression is interpreted as a Dart [RegExp] pattern.
   ///
   /// The query parameter are also capture during the route parsing and stored
   /// in [GoRouterState].
@@ -482,9 +494,7 @@ class GoRoute extends RouteBase {
     super.debugFillProperties(properties);
     properties.add(StringProperty('name', name));
     properties.add(StringProperty('path', path));
-    properties.add(
-      FlagProperty('redirect', value: redirectOnly, ifTrue: 'Redirect Only'),
-    );
+    properties.add(FlagProperty('redirect', value: redirectOnly, ifTrue: 'Redirect Only'));
   }
 
   late final RegExp _pathRE;
@@ -498,16 +508,33 @@ abstract class ShellRouteBase extends RouteBase {
     super.redirect,
     required super.routes,
     required super.parentNavigatorKey,
+    super.metadata,
+    this.notifyRootObserver = true,
   }) : super._();
+
+  /// Whether navigation changes will notify the GoRouter's observers.
+  ///
+  /// When `true`, navigation changes within this shell route will notify
+  /// the GoRouter's observers.
+  ///
+  /// Defaults to `true`.
+  final bool notifyRootObserver;
+
+  /// The stable identity used to build this shell's page key.
+  ///
+  /// Applications that replace their routing table using
+  /// [GoRouter.routingConfig] must reuse this identity for an equivalent shell
+  /// to preserve the shell's page and nested navigator state.
+  @meta.internal
+  Object get pageIdentity;
 
   static void _debugCheckSubRouteParentNavigatorKeys(
     List<RouteBase> subRoutes,
     GlobalKey<NavigatorState> navigatorKey,
   ) {
-    for (final RouteBase route in subRoutes) {
+    for (final route in subRoutes) {
       assert(
-        route.parentNavigatorKey == null ||
-            route.parentNavigatorKey == navigatorKey,
+        route.parentNavigatorKey == null || route.parentNavigatorKey == navigatorKey,
         "sub-route's parent navigator key must either be null or has the same navigator key as parent's key",
       );
       if (route is GoRoute && route.redirectOnly) {
@@ -577,16 +604,35 @@ class ShellRouteContext {
   final NavigatorBuilder navigatorBuilder;
 
   Widget _buildNavigatorForCurrentRoute(
+    BuildContext context,
     List<NavigatorObserver>? observers,
+    bool notifyRootObserver,
     String? restorationScopeId,
   ) {
     return navigatorBuilder(
       navigatorKey,
       match,
       routeMatchList,
-      observers,
+      _effectiveObservers(context, observers, notifyRootObserver),
       restorationScopeId,
     );
+  }
+
+  List<NavigatorObserver> _effectiveObservers(
+    BuildContext context,
+    List<NavigatorObserver>? observers,
+    bool notifyRootObserver,
+  ) {
+    final effectiveObservers = <NavigatorObserver>[...?observers];
+
+    if (notifyRootObserver) {
+      final List<NavigatorObserver>? rootObservers = GoRouter.maybeOf(context)?.observers;
+      if (rootObservers != null) {
+        effectiveObservers.add(_MergedNavigatorObserver(rootObservers));
+      }
+    }
+
+    return effectiveObservers;
   }
 }
 
@@ -684,6 +730,11 @@ class ShellRouteContext {
 /// ),
 /// ```
 ///
+/// See also:
+///
+/// * [StatefulShellRoute], which maintains separate navigation stacks for its
+///   branches and preserves their state when switching between them.
+///
 /// {@category Configuration}
 class ShellRoute extends ShellRouteBase {
   /// Constructs a [ShellRoute].
@@ -691,19 +742,19 @@ class ShellRoute extends ShellRouteBase {
     super.redirect,
     this.builder,
     this.pageBuilder,
+    super.notifyRootObserver,
     this.observers,
+    super.metadata,
     required super.routes,
     super.parentNavigatorKey,
     GlobalKey<NavigatorState>? navigatorKey,
     this.restorationScopeId,
+    this.clipBehavior = Clip.hardEdge,
   }) : assert(routes.isNotEmpty),
        navigatorKey = navigatorKey ?? GlobalKey<NavigatorState>(),
        super._() {
     assert(() {
-      ShellRouteBase._debugCheckSubRouteParentNavigatorKeys(
-        routes,
-        this.navigatorKey,
-      );
+      ShellRouteBase._debugCheckSubRouteParentNavigatorKeys(routes, this.navigatorKey);
       return true;
     }());
   }
@@ -732,7 +783,9 @@ class ShellRoute extends ShellRouteBase {
   ) {
     if (builder != null) {
       final Widget navigator = shellRouteContext._buildNavigatorForCurrentRoute(
+        context,
         observers,
+        notifyRootObserver,
         restorationScopeId,
       );
       return builder!(context, state, navigator);
@@ -748,7 +801,9 @@ class ShellRoute extends ShellRouteBase {
   ) {
     if (pageBuilder != null) {
       final Widget navigator = shellRouteContext._buildNavigatorForCurrentRoute(
+        context,
         observers,
+        notifyRootObserver,
         restorationScopeId,
       );
       return pageBuilder!(context, state, navigator);
@@ -765,11 +820,32 @@ class ShellRoute extends ShellRouteBase {
   /// The [GlobalKey] to be used by the [Navigator] built for this route.
   /// All ShellRoutes build a Navigator by default. Child GoRoutes
   /// are placed onto this Navigator instead of the root Navigator.
+  ///
+  /// Applications that rebuild their routing table using
+  /// [GoRouter.routingConfig] should provide and reuse this key to preserve the
+  /// shell's page and navigator state.
   final GlobalKey<NavigatorState> navigatorKey;
 
   /// Restoration ID to save and restore the state of the navigator, including
   /// its history.
   final String? restorationScopeId;
+
+  /// The clip behavior of the [Navigator] built for this route.
+  ///
+  /// {@template go_router.ShellRoute.clipBehavior}
+  /// The nested Navigator clips its contents by default, so that the route
+  /// transitions of its sub-routes are not painted outside the bounds the
+  /// shell lays out for them. Set this to [Clip.none] when a sub-route needs
+  /// to paint outside those bounds, for example to render a box shadow or an
+  /// overflowing menu. Note that this also allows route transition animations
+  /// to paint outside the bounds of the shell.
+  ///
+  /// Defaults to [Clip.hardEdge].
+  /// {@endtemplate}
+  final Clip clipBehavior;
+
+  @override
+  Object get pageIdentity => navigatorKey;
 
   @override
   GlobalKey<NavigatorState> navigatorKeyForSubRoute(RouteBase subRoute) {
@@ -780,12 +856,8 @@ class ShellRoute extends ShellRouteBase {
   @override
   void debugFillProperties(DiagnosticPropertiesBuilder properties) {
     super.debugFillProperties(properties);
-    properties.add(
-      DiagnosticsProperty<GlobalKey<NavigatorState>>(
-        'navigatorKey',
-        navigatorKey,
-      ),
-    );
+    properties.add(DiagnosticsProperty<GlobalKey<NavigatorState>>('navigatorKey', navigatorKey));
+    properties.add(EnumProperty<Clip>('clipBehavior', clipBehavior, defaultValue: Clip.hardEdge));
   }
 }
 
@@ -865,13 +937,19 @@ class StatefulShellRoute extends ShellRouteBase {
   /// the navigator key specified in [StatefulShellBranch]. The Widget
   /// implementing the container for the branch Navigators is provided by
   /// [navigatorContainerBuilder].
+  ///
+  /// Applications that rebuild their routing table using
+  /// [GoRouter.routingConfig] should provide and reuse [key] to preserve the
+  /// shell's page and branch navigator state.
   StatefulShellRoute({
     required this.branches,
     super.redirect,
     this.builder,
     this.pageBuilder,
+    super.notifyRootObserver,
     required this.navigatorContainerBuilder,
     super.parentNavigatorKey,
+    super.metadata,
     this.restorationScopeId,
     GlobalKey<StatefulNavigationShellState>? key,
   }) : assert(branches.isNotEmpty),
@@ -898,8 +976,13 @@ class StatefulShellRoute extends ShellRouteBase {
   ///
   /// See [Stateful Nested Navigation](https://github.com/flutter/packages/blob/main/packages/go_router/example/lib/stacked_shell_route.dart)
   /// for a complete runnable example using StatefulShellRoute.indexedStack.
+  ///
+  /// Applications that rebuild their routing table using
+  /// [GoRouter.routingConfig] should provide and reuse [key] to preserve the
+  /// shell's page and branch navigator state.
   StatefulShellRoute.indexedStack({
     required List<StatefulShellBranch> branches,
+    bool notifyRootObserver = true,
     GoRouterRedirect? redirect,
     StatefulShellRouteBuilder? builder,
     GlobalKey<NavigatorState>? parentNavigatorKey,
@@ -911,6 +994,7 @@ class StatefulShellRoute extends ShellRouteBase {
          redirect: redirect,
          builder: builder,
          pageBuilder: pageBuilder,
+         notifyRootObserver: notifyRootObserver,
          parentNavigatorKey: parentNavigatorKey,
          restorationScopeId: restorationScopeId,
          navigatorContainerBuilder: _indexedStackContainerBuilder,
@@ -973,6 +1057,9 @@ class StatefulShellRoute extends ShellRouteBase {
   final GlobalKey<StatefulNavigationShellState> _shellStateKey;
 
   @override
+  Object get pageIdentity => _shellStateKey;
+
+  @override
   Widget? buildWidget(
     BuildContext context,
     GoRouterState state,
@@ -991,11 +1078,7 @@ class StatefulShellRoute extends ShellRouteBase {
     ShellRouteContext shellRouteContext,
   ) {
     if (pageBuilder != null) {
-      return pageBuilder!(
-        context,
-        state,
-        _createShell(context, shellRouteContext),
-      );
+      return pageBuilder!(context, state, _createShell(context, shellRouteContext));
     }
     return null;
   }
@@ -1012,14 +1095,12 @@ class StatefulShellRoute extends ShellRouteBase {
   Iterable<GlobalKey<NavigatorState>> get _navigatorKeys =>
       branches.map((StatefulShellBranch b) => b.navigatorKey);
 
-  StatefulNavigationShell _createShell(
-    BuildContext context,
-    ShellRouteContext shellRouteContext,
-  ) => StatefulNavigationShell(
-    shellRouteContext: shellRouteContext,
-    router: GoRouter.of(context),
-    containerBuilder: navigatorContainerBuilder,
-  );
+  StatefulNavigationShell _createShell(BuildContext context, ShellRouteContext shellRouteContext) =>
+      StatefulNavigationShell(
+        shellRouteContext: shellRouteContext,
+        router: GoRouter.of(context),
+        containerBuilder: navigatorContainerBuilder,
+      );
 
   static Widget _indexedStackContainerBuilder(
     BuildContext context,
@@ -1037,19 +1118,14 @@ class StatefulShellRoute extends ShellRouteBase {
 
   static Set<GlobalKey<NavigatorState>> _debugUniqueNavigatorKeys(
     List<StatefulShellBranch> branches,
-  ) => Set<GlobalKey<NavigatorState>>.from(
-    branches.map((StatefulShellBranch e) => e.navigatorKey),
-  );
+  ) => Set<GlobalKey<NavigatorState>>.from(branches.map((StatefulShellBranch e) => e.navigatorKey));
 
-  static bool _debugValidateParentNavigatorKeys(
-    List<StatefulShellBranch> branches,
-  ) {
-    for (final StatefulShellBranch branch in branches) {
+  static bool _debugValidateParentNavigatorKeys(List<StatefulShellBranch> branches) {
+    for (final branch in branches) {
       for (final RouteBase route in branch.routes) {
         if (route is GoRoute) {
           assert(
-            route.parentNavigatorKey == null ||
-                route.parentNavigatorKey == branch.navigatorKey,
+            route.parentNavigatorKey == null || route.parentNavigatorKey == branch.navigatorKey,
           );
         }
       }
@@ -1061,10 +1137,7 @@ class StatefulShellRoute extends ShellRouteBase {
     String? restorationScopeId,
     List<StatefulShellBranch> branches,
   ) {
-    if (branches
-        .map((StatefulShellBranch e) => e.restorationScopeId)
-        .nonNulls
-        .isNotEmpty) {
+    if (branches.map((StatefulShellBranch e) => e.restorationScopeId).nonNulls.isNotEmpty) {
       assert(
         restorationScopeId != null,
         'A restorationScopeId must be set for '
@@ -1079,10 +1152,7 @@ class StatefulShellRoute extends ShellRouteBase {
   void debugFillProperties(DiagnosticPropertiesBuilder properties) {
     super.debugFillProperties(properties);
     properties.add(
-      DiagnosticsProperty<Iterable<GlobalKey<NavigatorState>>>(
-        'navigatorKeys',
-        _navigatorKeys,
-      ),
+      DiagnosticsProperty<Iterable<GlobalKey<NavigatorState>>>('navigatorKeys', _navigatorKeys),
     );
   }
 }
@@ -1102,6 +1172,10 @@ class StatefulShellRoute extends ShellRouteBase {
 /// provided when creating a StatefulShellBranch, which can be useful when the
 /// Navigator needs to be accessed elsewhere. If no key is provided, a default
 /// one will be created.
+///
+/// Applications that rebuild their routing table using
+/// [GoRouter.routingConfig] should provide and reuse [navigatorKey] to preserve
+/// this branch's navigator state.
 @immutable
 class StatefulShellBranch {
   /// Constructs a [StatefulShellBranch].
@@ -1112,12 +1186,10 @@ class StatefulShellBranch {
     this.restorationScopeId,
     this.observers,
     this.preload = false,
+    this.clipBehavior = Clip.hardEdge,
   }) : navigatorKey = navigatorKey ?? GlobalKey<NavigatorState>() {
     assert(() {
-      ShellRouteBase._debugCheckSubRouteParentNavigatorKeys(
-        routes,
-        this.navigatorKey,
-      );
+      ShellRouteBase._debugCheckSubRouteParentNavigatorKeys(routes, this.navigatorKey);
       return true;
     }());
   }
@@ -1150,6 +1222,14 @@ class StatefulShellBranch {
   /// The observers parameter is used by the [Navigator] built for this branch.
   final List<NavigatorObserver>? observers;
 
+  /// The clip behavior of the [Navigator] built for this branch.
+  ///
+  /// Each branch of a [StatefulShellRoute] builds its own [Navigator], so the
+  /// clip behavior is configured per branch rather than on the shell route.
+  ///
+  /// {@macro go_router.ShellRoute.clipBehavior}
+  final Clip clipBehavior;
+
   /// Whether this route branch should be eagerly loaded when navigating to the
   /// associated StatefulShellRoute for the first time.
   ///
@@ -1169,8 +1249,7 @@ class StatefulShellBranch {
   ///
   /// This route will be used when loading the branch for the first time, if
   /// an [initialLocation] has not been provided.
-  GoRoute? get defaultRoute =>
-      RouteBase.routesRecursively(routes).whereType<GoRoute>().firstOrNull;
+  GoRoute? get defaultRoute => RouteBase.routesRecursively(routes).whereType<GoRoute>().firstOrNull;
 }
 
 /// Builder for a custom container for the branch Navigators of a
@@ -1205,17 +1284,14 @@ class StatefulNavigationShell extends StatefulWidget {
   /// Constructs an [StatefulNavigationShell].
   StatefulNavigationShell({
     required this.shellRouteContext,
-    required GoRouter router,
+    required this._router,
     required this.containerBuilder,
   }) : assert(shellRouteContext.route is StatefulShellRoute),
-       _router = router,
        currentIndex = _indexOfBranchNavigatorKey(
          shellRouteContext.route as StatefulShellRoute,
          shellRouteContext.navigatorKey,
        ),
-       super(
-         key: (shellRouteContext.route as StatefulShellRoute)._shellStateKey,
-       );
+       super(key: (shellRouteContext.route as StatefulShellRoute)._shellStateKey);
 
   /// The ShellRouteContext responsible for building the Navigator for the
   /// current [StatefulShellBranch].
@@ -1244,10 +1320,8 @@ class StatefulNavigationShell extends StatefulWidget {
   // TODO(chunhtai): figure out a way to avoid putting navigation API in widget
   // class.
   void goBranch(int index, {bool initialLocation = false}) {
-    final StatefulShellRoute route =
-        shellRouteContext.route as StatefulShellRoute;
-    final StatefulNavigationShellState? shellState =
-        route._shellStateKey.currentState;
+    final route = shellRouteContext.route as StatefulShellRoute;
+    final StatefulNavigationShellState? shellState = route._shellStateKey.currentState;
     if (shellState != null) {
       shellState.goBranch(index, initialLocation: initialLocation);
     } else {
@@ -1259,8 +1333,7 @@ class StatefulNavigationShell extends StatefulWidget {
   /// associated with it).
   @visibleForTesting
   List<StatefulShellBranch> get debugLoadedBranches =>
-      route._shellStateKey.currentState?._loadedBranches ??
-      <StatefulShellBranch>[];
+      route._shellStateKey.currentState?._loadedBranches ?? <StatefulShellBranch>[];
 
   /// Gets the effective initial location for the branch at the provided index
   /// in the associated [StatefulShellRoute].
@@ -1269,8 +1342,7 @@ class StatefulNavigationShell extends StatefulWidget {
   /// [StatefulShellBranch.initialLocation], if specified, or the location of the
   /// [StatefulShellBranch.defaultRoute].
   String _effectiveInitialBranchLocation(int index) {
-    final StatefulShellRoute route =
-        shellRouteContext.route as StatefulShellRoute;
+    final route = shellRouteContext.route as StatefulShellRoute;
     final StatefulShellBranch branch = route.branches[index];
     final String? initialLocation = branch.initialLocation;
     if (initialLocation != null) {
@@ -1279,18 +1351,11 @@ class StatefulNavigationShell extends StatefulWidget {
       /// Recursively traverses the routes of the provided StackedShellBranch to
       /// find the first GoRoute, from which a full path will be derived.
       final GoRoute route = branch.defaultRoute!;
-      final List<String> parameters = <String>[];
-      patternToRegExp(
-        route.path,
-        parameters,
-        caseSensitive: route.caseSensitive,
-      );
+      final parameters = <String>[];
+      patternToRegExp(route.path, parameters, caseSensitive: route.caseSensitive);
       assert(parameters.isEmpty);
       final String fullPath = _router.configuration.locationForRoute(route)!;
-      return patternToPath(
-        fullPath,
-        shellRouteContext.routerState.pathParameters,
-      );
+      return patternToPath(fullPath, shellRouteContext.routerState.pathParameters);
     }
   }
 
@@ -1299,8 +1364,8 @@ class StatefulNavigationShell extends StatefulWidget {
 
   /// Gets the state for the nearest stateful shell route in the Widget tree.
   static StatefulNavigationShellState of(BuildContext context) {
-    final StatefulNavigationShellState? shellState =
-        context.findAncestorStateOfType<StatefulNavigationShellState>();
+    final StatefulNavigationShellState? shellState = context
+        .findAncestorStateOfType<StatefulNavigationShellState>();
     assert(shellState != null);
     return shellState!;
   }
@@ -1309,8 +1374,8 @@ class StatefulNavigationShell extends StatefulWidget {
   ///
   /// Returns null if no stateful shell route is found.
   static StatefulNavigationShellState? maybeOf(BuildContext context) {
-    final StatefulNavigationShellState? shellState =
-        context.findAncestorStateOfType<StatefulNavigationShellState>();
+    final StatefulNavigationShellState? shellState = context
+        .findAncestorStateOfType<StatefulNavigationShellState>();
     return shellState;
   }
 
@@ -1327,20 +1392,20 @@ class StatefulNavigationShell extends StatefulWidget {
 }
 
 /// State for StatefulNavigationShell.
-class StatefulNavigationShellState extends State<StatefulNavigationShell>
-    with RestorationMixin {
-  final Map<StatefulShellBranch, _StatefulShellBranchState> _branchState =
-      <StatefulShellBranch, _StatefulShellBranchState>{};
+class StatefulNavigationShellState extends State<StatefulNavigationShell> with RestorationMixin {
+  final Map<GlobalKey<NavigatorState>, _StatefulShellBranchState> _branchState =
+      <GlobalKey<NavigatorState>, _StatefulShellBranchState>{};
 
   /// The associated [StatefulShellRoute].
   StatefulShellRoute get route => widget.route;
 
   GoRouter get _router => widget._router;
 
-  bool _isBranchLoaded(StatefulShellBranch branch) =>
-      _branchState[branch] != null;
+  bool _isBranchLoaded(StatefulShellBranch branch) => _branchState[branch.navigatorKey] != null;
 
-  List<StatefulShellBranch> get _loadedBranches => _branchState.keys.toList();
+  List<StatefulShellBranch> get _loadedBranches => route.branches
+      .where((StatefulShellBranch branch) => _branchState.containsKey(branch.navigatorKey))
+      .toList();
 
   @override
   String? get restorationId => route.restorationScopeId;
@@ -1354,50 +1419,55 @@ class StatefulNavigationShellState extends State<StatefulNavigationShell>
         : identityHashCode(branch).toString();
   }
 
-  _StatefulShellBranchState _branchStateFor(
-    StatefulShellBranch branch, [
-    bool register = true,
-  ]) {
-    return _branchState.putIfAbsent(branch, () {
-      final _StatefulShellBranchState branchState = _StatefulShellBranchState(
+  _StatefulShellBranchState _branchStateFor(StatefulShellBranch branch, [bool register = true]) {
+    return _branchState.putIfAbsent(branch.navigatorKey, () {
+      final branchState = _StatefulShellBranchState(
         location: _RestorableRouteMatchList(_router.configuration),
       );
       if (register) {
-        registerForRestoration(
-          branchState.location,
-          _branchLocationRestorationScopeId(branch),
-        );
+        registerForRestoration(branchState.location, _branchLocationRestorationScopeId(branch));
       }
       return branchState;
     });
   }
 
   RouteMatchList? _matchListForBranch(int index) =>
-      _branchState[route.branches[index]]?.location.value;
+      _branchState[route.branches[index].navigatorKey]?.location.value;
 
-  /// Creates a new RouteMatchList that is scoped to the Navigators of the
-  /// current shell route or it's descendants. This involves removing all the
-  /// trailing imperative matches from the RouterMatchList that are targeted at
-  /// any other (often top-level) Navigator.
+  /// Creates a RouteMatchList scoped to the current shell route's Navigators
+  /// and its descendants, removing other matches and their location metadata.
   RouteMatchList _scopedMatchList(RouteMatchList matchList) {
-    return matchList.copyWith(matches: _scopeMatches(matchList.matches));
+    final RouteMatchBase? nextMatch = _findMatchAfterShell(matchList.matches).nextMatch;
+    if (nextMatch == null) {
+      return matchList;
+    }
+    return matchList.remove(nextMatch);
   }
 
-  List<RouteMatchBase> _scopeMatches(List<RouteMatchBase> matches) {
-    final List<RouteMatchBase> result = <RouteMatchBase>[];
-    for (final RouteMatchBase match in matches) {
-      if (match is ShellRouteMatch) {
-        if (match.route == route) {
-          result.add(match);
-          // Discard any other route match after current shell route.
-          break;
-        }
-        result.add(match.copyWith(matches: _scopeMatches(match.matches)));
+  /// Finds the match right after this shell route in tree order, continuing
+  /// into enclosing shell routes, and whether this shell route was found.
+  ({bool foundShell, RouteMatchBase? nextMatch}) _findMatchAfterShell(
+    List<RouteMatchBase> matches,
+  ) {
+    for (var index = 0; index < matches.length; index++) {
+      final RouteMatchBase match = matches[index];
+      if (match is! ShellRouteMatch) {
         continue;
       }
-      result.add(match);
+
+      final RouteMatchBase? nextMatch = index + 1 < matches.length ? matches[index + 1] : null;
+      if (match.route == route) {
+        return (foundShell: true, nextMatch: nextMatch);
+      }
+
+      final ({bool foundShell, RouteMatchBase? nextMatch}) nested = _findMatchAfterShell(
+        match.matches,
+      );
+      if (nested.foundShell) {
+        return (foundShell: true, nextMatch: nested.nextMatch ?? nextMatch);
+      }
     }
-    return result;
+    return (foundShell: false, nextMatch: null);
   }
 
   void _updateCurrentBranchStateFromWidget() {
@@ -1405,33 +1475,33 @@ class StatefulNavigationShellState extends State<StatefulNavigationShell>
 
     final StatefulShellBranch branch = route.branches[widget.currentIndex];
     final ShellRouteContext shellRouteContext = widget.shellRouteContext;
-    final RouteMatchList currentBranchLocation = _scopedMatchList(
-      shellRouteContext.routeMatchList,
-    );
+    final RouteMatchList currentBranchLocation = _scopedMatchList(shellRouteContext.routeMatchList);
 
-    final _StatefulShellBranchState branchState = _branchStateFor(
-      branch,
-      false,
-    );
+    final _StatefulShellBranchState branchState = _branchStateFor(branch, false);
     final RouteMatchList previousBranchLocation = branchState.location.value;
     branchState.location.value = currentBranchLocation;
-    final bool hasExistingNavigator = branchState.navigator != null;
+    final hasExistingNavigator = branchState.navigator != null;
+    final RouteMatchList navigatorMatchList = shellRouteContext.routeMatchList;
 
     /// Only update the Navigator of the route match list has changed
     final bool locationChanged =
-        previousBranchLocation != currentBranchLocation;
+        previousBranchLocation != currentBranchLocation ||
+        branchState.isNavigatorOutdated(navigatorMatchList);
     if (locationChanged || !hasExistingNavigator) {
       branchState.navigator = shellRouteContext._buildNavigatorForCurrentRoute(
+        context,
         branch.observers,
+        route.notifyRootObserver,
         branch.restorationScopeId,
       );
+      branchState.navigatorMatchList = navigatorMatchList;
     }
 
     _cleanUpObsoleteBranches();
   }
 
   void _preloadBranches() {
-    for (int i = 0; i < route.branches.length; i++) {
+    for (var i = 0; i < route.branches.length; i++) {
       final StatefulShellBranch branch = route.branches[i];
       if (i != currentIndex && branch.preload && !_isBranchLoaded(branch)) {
         // Find the match for the current StatefulShellRoute in matchList
@@ -1451,31 +1521,84 @@ class StatefulNavigationShellState extends State<StatefulNavigationShell>
           branch.navigatorKey,
           match!,
           matchList,
-          branch.observers,
+          widget.shellRouteContext._effectiveObservers(
+            context,
+            branch.observers,
+            route.notifyRootObserver,
+          ),
           branch.restorationScopeId,
         );
 
-        final _StatefulShellBranchState branchState = _branchStateFor(
-          branch,
-          false,
-        );
+        final _StatefulShellBranchState branchState = _branchStateFor(branch, false);
         branchState.location.value = matchList;
         branchState.navigator = navigator;
+        branchState.navigatorMatchList = matchList;
       }
     }
   }
 
   void _cleanUpObsoleteBranches() {
+    final Set<GlobalKey<NavigatorState>> validKeys = route.branches
+        .map((StatefulShellBranch branch) => branch.navigatorKey)
+        .toSet();
     _branchState.removeWhere((
-      StatefulShellBranch branch,
+      GlobalKey<NavigatorState> navigatorKey,
       _StatefulShellBranchState branchState,
     ) {
-      if (!route.branches.contains(branch)) {
+      if (!validKeys.contains(navigatorKey)) {
         branchState.dispose();
         return true;
       }
       return false;
     });
+  }
+
+  void _reparseInactiveBranches() {
+    // Their saved matches and navigator widgets still reference the old routes.
+    for (final StatefulShellBranch branch in route.branches) {
+      if (branch.navigatorKey == route.branches[widget.currentIndex].navigatorKey) {
+        continue;
+      }
+      final _StatefulShellBranchState? branchState = _branchState[branch.navigatorKey];
+      if (branchState == null || branchState.location.value.isEmpty) {
+        continue;
+      }
+
+      final RouteMatchList matchList = _scopedMatchList(
+        _router.configuration.reparse(branchState.location.value),
+      );
+      ShellRouteMatch? match;
+      matchList.visitRouteMatches((RouteMatchBase candidate) {
+        if (candidate is ShellRouteMatch && candidate.route == route) {
+          match = candidate;
+          return false;
+        }
+        return true;
+      });
+      final branchMatch = match;
+      if (matchList.isError ||
+          branchMatch == null ||
+          branchMatch.matches.isEmpty ||
+          branchMatch.navigatorKey != branch.navigatorKey) {
+        // The saved location was removed or moved to another branch.
+        _branchState.remove(branch.navigatorKey)!.dispose();
+        continue;
+      }
+
+      branchState.location.value = matchList;
+      branchState.navigator = widget.shellRouteContext.navigatorBuilder(
+        branch.navigatorKey,
+        branchMatch,
+        matchList,
+        widget.shellRouteContext._effectiveObservers(
+          context,
+          branch.observers,
+          route.notifyRootObserver,
+        ),
+        branch.restorationScopeId,
+      );
+      branchState.navigatorMatchList = matchList;
+    }
   }
 
   /// The index of the currently active [StatefulShellBranch].
@@ -1492,8 +1615,7 @@ class StatefulNavigationShellState extends State<StatefulNavigationShell>
   /// the branch (see [StatefulShellBranch.initialLocation]).
   void goBranch(int index, {bool initialLocation = false}) {
     assert(index >= 0 && index < route.branches.length);
-    final RouteMatchList? matchList =
-        initialLocation ? null : _matchListForBranch(index);
+    final RouteMatchList? matchList = initialLocation ? null : _matchListForBranch(index);
     if (matchList != null && matchList.isNotEmpty) {
       _router.restore(matchList);
     } else {
@@ -1523,23 +1645,28 @@ class StatefulNavigationShellState extends State<StatefulNavigationShell>
   @override
   void didUpdateWidget(covariant StatefulNavigationShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.route != route) {
+      _reparseInactiveBranches();
+    }
     _updateCurrentBranchStateFromWidget();
   }
 
   @override
   Widget build(BuildContext context) {
-    final List<Widget> children =
-        route.branches
-            .map(
-              (StatefulShellBranch branch) => _BranchNavigatorProxy(
-                key: ObjectKey(branch),
-                branch: branch,
-                navigatorForBranch:
-                    (StatefulShellBranch branch) =>
-                        _branchState[branch]?.navigator,
-              ),
-            )
-            .toList();
+    // A nested StatefulShellRoute is only active if the branch hosting it is
+    // active as well.
+    final bool isActiveShell = ActiveBranchScope.isActiveBranchOf(context);
+    final List<Widget> children = route.branches
+        .mapIndexed(
+          (int index, StatefulShellBranch branch) => _BranchNavigatorProxy(
+            key: ValueKey<GlobalKey<NavigatorState>>(branch.navigatorKey),
+            branch: branch,
+            navigatorForBranch: (StatefulShellBranch branch) =>
+                _branchState[branch.navigatorKey]?.navigator,
+            isActive: isActiveShell && index == currentIndex,
+          ),
+        )
+        .toList();
 
     return widget.containerBuilder(context, widget, children);
   }
@@ -1549,7 +1676,39 @@ class _StatefulShellBranchState {
   _StatefulShellBranchState({required this.location});
 
   Widget? navigator;
+
+  /// The match list that [navigator] was built from.
+  ///
+  /// Pages in [navigator] read it through [GoRouterState]. It can include
+  /// routes on ancestor navigators, so it can change while [location] does not.
+  RouteMatchList? navigatorMatchList;
+
   final _RestorableRouteMatchList location;
+
+  /// Whether [navigator] has to be rebuilt to show [matchList].
+  ///
+  /// Pushing a route onto an ancestor navigator keeps the branch pages. They
+  /// are rebuilt when the URI changes or when the top match [navigator] was
+  /// built from is gone, such as a restored imperative route that was popped.
+  bool isNavigatorOutdated(RouteMatchList matchList) {
+    final RouteMatchList? builtMatchList = navigatorMatchList;
+    if (builtMatchList == null || builtMatchList.uri != matchList.uri) {
+      return true;
+    }
+    final RouteMatch? builtTopMatch = builtMatchList.lastOrNull;
+    if (builtTopMatch == null) {
+      return false;
+    }
+    var foundTopMatch = false;
+    matchList.visitRouteMatches((RouteMatchBase match) {
+      if (match == builtTopMatch) {
+        foundTopMatch = true;
+        return false;
+      }
+      return true;
+    });
+    return !foundTopMatch;
+  }
 
   void dispose() {
     location.dispose();
@@ -1611,10 +1770,14 @@ class _BranchNavigatorProxy extends StatefulWidget {
     super.key,
     required this.branch,
     required this.navigatorForBranch,
+    required this.isActive,
   });
 
   final StatefulShellBranch branch;
   final _NavigatorForBranch navigatorForBranch;
+
+  /// Whether [branch] is the currently active branch.
+  final bool isActive;
 
   @override
   State<StatefulWidget> createState() => _BranchNavigatorProxyState();
@@ -1628,7 +1791,10 @@ class _BranchNavigatorProxyState extends State<_BranchNavigatorProxy>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return widget.navigatorForBranch(widget.branch) ?? const SizedBox.shrink();
+    return ActiveBranchScope(
+      isActive: widget.isActive,
+      child: widget.navigatorForBranch(widget.branch) ?? const SizedBox.shrink(),
+    );
   }
 
   @override
@@ -1638,10 +1804,7 @@ class _BranchNavigatorProxyState extends State<_BranchNavigatorProxy>
 /// Default implementation of a container widget for the [Navigator]s of the
 /// route branches. This implementation uses an [IndexedStack] as a container.
 class _IndexedStackedRouteBranchContainer extends StatelessWidget {
-  const _IndexedStackedRouteBranchContainer({
-    required this.currentIndex,
-    required this.children,
-  });
+  const _IndexedStackedRouteBranchContainer({required this.currentIndex, required this.children});
 
   final int currentIndex;
 
@@ -1649,28 +1812,81 @@ class _IndexedStackedRouteBranchContainer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final List<Widget> stackItems =
-        children
-            .mapIndexed(
-              (int index, Widget child) => _buildRouteBranchContainer(
-                context,
-                currentIndex == index,
-                child,
-              ),
-            )
-            .toList();
+    final List<Widget> stackItems = children
+        .mapIndexed(
+          (int index, Widget child) =>
+              _buildRouteBranchContainer(context, currentIndex == index, child),
+        )
+        .toList();
 
     return IndexedStack(index: currentIndex, children: stackItems);
   }
 
-  Widget _buildRouteBranchContainer(
-    BuildContext context,
-    bool isActive,
-    Widget child,
-  ) {
+  Widget _buildRouteBranchContainer(BuildContext context, bool isActive, Widget child) {
     return Offstage(
       offstage: !isActive,
       child: TickerMode(enabled: isActive, child: child),
     );
+  }
+}
+
+/// A wrapper that merges multiple [NavigatorObserver]s into a single observer.
+///
+/// This is necessary because a [NavigatorObserver] can only be attached to one
+/// [NavigatorState] at a time.
+class _MergedNavigatorObserver extends NavigatorObserver {
+  /// Default constructor for the merged navigator observer.
+  _MergedNavigatorObserver(this.observers);
+
+  /// The observers to be merged.
+  final List<NavigatorObserver> observers;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    for (final NavigatorObserver observer in observers) {
+      observer.didPush(route, previousRoute);
+    }
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    for (final NavigatorObserver observer in observers) {
+      observer.didPop(route, previousRoute);
+    }
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    for (final NavigatorObserver observer in observers) {
+      observer.didRemove(route, previousRoute);
+    }
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    for (final NavigatorObserver observer in observers) {
+      observer.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    }
+  }
+
+  @override
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    for (final NavigatorObserver observer in observers) {
+      observer.didChangeTop(topRoute, previousTopRoute);
+    }
+  }
+
+  @override
+  void didStartUserGesture(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    for (final NavigatorObserver observer in observers) {
+      observer.didStartUserGesture(route, previousRoute);
+    }
+  }
+
+  @override
+  void didStopUserGesture() {
+    for (final NavigatorObserver observer in observers) {
+      observer.didStopUserGesture();
+    }
   }
 }

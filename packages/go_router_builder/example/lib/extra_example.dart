@@ -4,7 +4,7 @@
 
 // ignore_for_file: public_member_api_docs, unreachable_from_main
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 
 part 'extra_example.g.dart';
@@ -101,13 +101,13 @@ class Splash extends StatelessWidget {
         children: <Widget>[
           const Placeholder(),
           ElevatedButton(
-            onPressed:
-                () => const RequiredExtraRoute($extra: Extra(1)).go(context),
+            onPressed: () =>
+                const RequiredExtraRoute($extra: Extra(1)).go(context),
             child: const Text('Required Extra'),
           ),
           ElevatedButton(
-            onPressed:
-                () => const OptionalExtraRoute($extra: Extra(2)).go(context),
+            onPressed: () =>
+                const OptionalExtraRoute($extra: Extra(2)).go(context),
             child: const Text('Optional Extra'),
           ),
           ElevatedButton(

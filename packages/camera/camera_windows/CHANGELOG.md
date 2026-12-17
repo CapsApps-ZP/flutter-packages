@@ -1,6 +1,33 @@
-## NEXT
+## 0.3.1
 
-* Updates minimum supported SDK version to Flutter 3.29/Dart 3.7.
+* Falls back to the system temp directory for captured pictures and videos when
+  the Pictures / Videos known folder cannot be used, e.g. when blocked by
+  Controlled Folder Access.
+* Updates minimum supported SDK version to Flutter 3.44/Dart 3.12.
+
+## 0.3.0+1
+
+* Fixes `CameraException(camera_error, Failed to initialize video preview)` on
+  multi-stream USB cameras.
+
+## 0.3.0
+
+* Adds support for custom video output path in video recording.
+* Updates minimum supported SDK version to Flutter 3.41/Dart 3.11.
+
+## 0.2.6+5
+
+* Updates pigeon dev_dependency to ^27.3.2 for analyzer 14 compatibility.
+* Updates minimum supported SDK version to Flutter 3.38/Dart 3.10.
+
+## 0.2.6+4
+
+* Removes usage of the deprecated and ignored `maxVideoDuration` in the example.
+
+## 0.2.6+3
+
+* Updates to Pigeon 26.
+* Updates minimum supported SDK version to Flutter 3.32/Dart 3.8.
 
 ## 0.2.6+2
 

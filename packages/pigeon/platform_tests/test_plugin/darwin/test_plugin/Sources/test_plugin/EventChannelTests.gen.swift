@@ -29,12 +29,157 @@ final class EventChannelTestsError: Error {
 
   var localizedDescription: String {
     return
-      "EventChannelTestsError(code: \(code), message: \(message ?? "<nil>"), details: \(details ?? "<nil>")"
+      "EventChannelTestsError(code: \(code), message: \(message ?? "<nil>"), details: \(details ?? "<nil>"))"
   }
 }
 
-private func isNullish(_ value: Any?) -> Bool {
-  return value is NSNull || value == nil
+private func wrapResult(_ result: Any?) -> [Any?] {
+  return [result]
+}
+
+private func wrapError(_ error: Any) -> [Any?] {
+  if let pigeonError = error as? EventChannelTestsError {
+    return [
+      pigeonError.code,
+      pigeonError.message,
+      pigeonError.details,
+    ]
+  }
+  if let flutterError = error as? FlutterError {
+    return [
+      flutterError.code,
+      flutterError.message,
+      flutterError.details,
+    ]
+  }
+  return [
+    "\(error)",
+    "\(Swift.type(of: error))",
+    "Stacktrace: \(Thread.callStackSymbols)",
+  ]
+}
+
+enum EventChannelTestsPigeonInternal {
+  static func isNullish(_ value: Any?) -> Bool {
+    guard let innerValue = value else {
+      return true
+    }
+
+    if case Optional<Any>.some(Optional<Any>.none) = value {
+      return true
+    }
+
+    return innerValue is NSNull
+  }
+  static func doubleEquals(_ lhs: Double, _ rhs: Double) -> Bool {
+    return (lhs.isNaN && rhs.isNaN) || lhs == rhs
+  }
+
+  static func doubleHash(_ value: Double, _ hasher: inout Hasher) {
+    if value.isNaN {
+      hasher.combine(0x7FF8_0000_0000_0000)
+    } else {
+      // Normalize -0.0 to 0.0
+      hasher.combine(value == 0 ? 0 : value)
+    }
+  }
+
+  static func deepEquals(_ lhs: Any?, _ rhs: Any?) -> Bool {
+    let cleanLhs = nilOrValue(lhs) as Any?
+    let cleanRhs = nilOrValue(rhs) as Any?
+    switch (cleanLhs, cleanRhs) {
+    case (nil, nil):
+      return true
+
+    case (nil, _), (_, nil):
+      return false
+
+    case (let lhs as AnyObject, let rhs as AnyObject) where lhs === rhs:
+      return true
+
+    case is (Void, Void):
+      return true
+
+    case (let lhsArray, let rhsArray) as ([Double], [Double]):
+      guard lhsArray.count == rhsArray.count else { return false }
+      for (index, element) in lhsArray.enumerated() {
+        if !doubleEquals(element, rhsArray[index]) {
+          return false
+        }
+      }
+      return true
+
+    case (let lhsArray, let rhsArray) as ([Any?], [Any?]):
+      guard lhsArray.count == rhsArray.count else { return false }
+      for (index, element) in lhsArray.enumerated() {
+        if !deepEquals(element, rhsArray[index]) {
+          return false
+        }
+      }
+      return true
+
+    case (let lhsDictionary, let rhsDictionary) as ([AnyHashable: Any?], [AnyHashable: Any?]):
+      guard lhsDictionary.count == rhsDictionary.count else { return false }
+      for (lhsKey, lhsValue) in lhsDictionary {
+        var found = false
+        for (rhsKey, rhsValue) in rhsDictionary {
+          if deepEquals(lhsKey, rhsKey) {
+            if deepEquals(lhsValue, rhsValue) {
+              found = true
+              break
+            } else {
+              return false
+            }
+          }
+        }
+        if !found { return false }
+      }
+      return true
+
+    case (let lhs as Double, let rhs as Double):
+      return doubleEquals(lhs, rhs)
+
+    case (let lhsHashable, let rhsHashable) as (AnyHashable, AnyHashable):
+      return lhsHashable == rhsHashable
+
+    default:
+      return false
+    }
+  }
+
+  static func deepHash(value: Any?, hasher: inout Hasher) {
+    let cleanValue = nilOrValue(value) as Any?
+    if let cleanValue = cleanValue {
+      if let doubleValue = cleanValue as? Double {
+        doubleHash(doubleValue, &hasher)
+      } else if let valueList = cleanValue as? [Any?] {
+        for item in valueList {
+          deepHash(value: item, hasher: &hasher)
+        }
+      } else if let valueList = cleanValue as? [Double] {
+        for item in valueList {
+          doubleHash(item, &hasher)
+        }
+      } else if let valueDict = cleanValue as? [AnyHashable: Any?] {
+        var result = 0
+        for (key, value) in valueDict {
+          var entryKeyHasher = Hasher()
+          deepHash(value: key, hasher: &entryKeyHasher)
+          var entryValueHasher = Hasher()
+          deepHash(value: value, hasher: &entryValueHasher)
+          result = result &+ ((entryKeyHasher.finalize() &* 31) ^ entryValueHasher.finalize())
+        }
+        hasher.combine(result)
+      } else if let hashableValue = cleanValue as? AnyHashable {
+        hasher.combine(hashableValue)
+      } else {
+        hasher.combine(String(describing: cleanValue))
+      }
+    } else {
+      hasher.combine(0)
+    }
+  }
+
 }
 
 private func nilOrValue<T>(_ value: Any?) -> T? {
@@ -42,69 +187,495 @@ private func nilOrValue<T>(_ value: Any?) -> T? {
   return value as! T?
 }
 
-func deepEqualsEventChannelTests(_ lhs: Any?, _ rhs: Any?) -> Bool {
-  let cleanLhs = nilOrValue(lhs) as Any?
-  let cleanRhs = nilOrValue(rhs) as Any?
-  switch (cleanLhs, cleanRhs) {
-  case (nil, nil):
-    return true
-
-  case (nil, _), (_, nil):
-    return false
-
-  case is (Void, Void):
-    return true
-
-  case let (cleanLhsHashable, cleanRhsHashable) as (AnyHashable, AnyHashable):
-    return cleanLhsHashable == cleanRhsHashable
-
-  case let (cleanLhsArray, cleanRhsArray) as ([Any?], [Any?]):
-    guard cleanLhsArray.count == cleanRhsArray.count else { return false }
-    for (index, element) in cleanLhsArray.enumerated() {
-      if !deepEqualsEventChannelTests(element, cleanRhsArray[index]) {
-        return false
-      }
-    }
-    return true
-
-  case let (cleanLhsDictionary, cleanRhsDictionary) as ([AnyHashable: Any?], [AnyHashable: Any?]):
-    guard cleanLhsDictionary.count == cleanRhsDictionary.count else { return false }
-    for (key, cleanLhsValue) in cleanLhsDictionary {
-      guard cleanRhsDictionary.index(forKey: key) != nil else { return false }
-      if !deepEqualsEventChannelTests(cleanLhsValue, cleanRhsDictionary[key]!) {
-        return false
-      }
-    }
-    return true
-
-  default:
-    // Any other type shouldn't be able to be used with pigeon. File an issue if you find this to be untrue.
-    return false
+private final class EventChannelTestsPigeonMessageBox: @unchecked Sendable {
+  let value: [Any?]
+  init(_ value: [Any?]) {
+    self.value = value
   }
 }
 
-func deepHashEventChannelTests(value: Any?, hasher: inout Hasher) {
-  if let valueList = value as? [AnyHashable] {
-    for item in valueList { deepHashEventChannelTests(value: item, hasher: &hasher) }
-    return
+private final class EventChannelTestsPigeonStreamBox<Element>: @unchecked Sendable {
+  let stream: AsyncThrowingStream<Element, Error>
+  init(_ stream: AsyncThrowingStream<Element, Error>) {
+    self.stream = stream
   }
-
-  if let valueDict = value as? [AnyHashable: AnyHashable] {
-    for key in valueDict.keys {
-      hasher.combine(key)
-      deepHashEventChannelTests(value: valueDict[key]!, hasher: &hasher)
-    }
-    return
-  }
-
-  if let hashableValue = value as? AnyHashable {
-    hasher.combine(hashableValue.hashValue)
-  }
-
-  return hasher.combine(String(describing: value))
 }
 
-enum EventEnum: Int {
+private final class EventChannelTestsPigeonStreamTaskHandle: @unchecked Sendable {
+  private let lock = NSLock()
+  private var task: Task<Void, Never>?
+  private var cancelled = false
+
+  func attach(_ task: Task<Void, Never>) {
+    let shouldCancel = lock.withLock { () -> Bool in
+      if cancelled {
+        return true
+      }
+      self.task = task
+      return false
+    }
+    if shouldCancel {
+      task.cancel()
+    }
+  }
+
+  func cancel() {
+    let currentTask = lock.withLock { () -> Task<Void, Never>? in
+      cancelled = true
+      let existing = task
+      task = nil
+      return existing
+    }
+    currentTask?.cancel()
+    // Keep currentTask alive past lock.unlock() so deallocation never runs while holding lock.
+    withExtendedLifetime(currentTask) {}
+  }
+}
+
+private final class EventChannelTestsPigeonChannelBox: @unchecked Sendable {
+  private let channel: FlutterBasicMessageChannel
+  private let lock = NSLock()
+  private var closed = false
+
+  init(_ channel: FlutterBasicMessageChannel) {
+    self.channel = channel
+  }
+
+  func close() {
+    lock.withLock {
+      closed = true
+    }
+  }
+
+  private var isClosed: Bool {
+    lock.withLock { closed }
+  }
+
+  @MainActor
+  @discardableResult
+  func sendOnMain(_ message: [Any?]) -> Bool {
+    guard !isClosed else { return false }
+    channel.sendMessage(message)
+    return true
+  }
+
+  func send(
+    _ message: [Any?],
+    closeAfterSend: Bool = false,
+    completion: (@Sendable () -> Void)? = nil
+  ) {
+    guard !isClosed else {
+      completion?()
+      return
+    }
+    if Thread.isMainThread {
+      channel.sendMessage(message)
+      if closeAfterSend {
+        close()
+      }
+      completion?()
+    } else {
+      let boxed = EventChannelTestsPigeonMessageBox(message)
+      DispatchQueue.main.async {
+        if !self.isClosed {
+          self.channel.sendMessage(boxed.value)
+          if closeAfterSend {
+            self.close()
+          }
+        }
+        completion?()
+      }
+    }
+  }
+}
+
+private final class EventChannelTestsPigeonStreamRegistry: @unchecked Sendable {
+  static let dataFrameKind: Int64 = 0
+  static let errorFrameKind: Int64 = 1
+  static let doneFrameKind: Int64 = 2
+
+  private struct StreamKey: Hashable {
+    let messengerKey: Int64
+    let channelName: String
+  }
+
+  private struct Entry {
+    let token: UInt64
+    let onCancel: () -> Void
+  }
+
+  private let lock = NSLock()
+  private let messengerKeys = NSMapTable<AnyObject, NSNumber>(
+    keyOptions: [.weakMemory, .objectPointerPersonality],
+    valueOptions: [.strongMemory]
+  )
+  private var nextMessengerKey: Int64 = 1
+  private var nextToken: UInt64 = 1
+  private var subscriptions: [StreamKey: [Int64: Entry]] = [:]
+
+  private func messengerKey(for messenger: FlutterBinaryMessenger) -> Int64 {
+    let obj = messenger as AnyObject
+    return lock.withLock {
+      if let existing = messengerKeys.object(forKey: obj) {
+        return existing.int64Value
+      }
+      let key = nextMessengerKey
+      nextMessengerKey += 1
+      messengerKeys.setObject(NSNumber(value: key), forKey: obj)
+      return key
+    }
+  }
+
+  @discardableResult
+  private func register(
+    messengerKey: Int64,
+    channelName: String,
+    subscriptionId: Int64,
+    onCancel: @escaping () -> Void
+  ) -> UInt64 {
+    let key = StreamKey(messengerKey: messengerKey, channelName: channelName)
+    let (token, previous) = lock.withLock { () -> (UInt64, Entry?) in
+      let currentToken = nextToken
+      nextToken &+= 1
+      let existing = subscriptions[key, default: [:]].updateValue(
+        Entry(token: currentToken, onCancel: onCancel), forKey: subscriptionId)
+      return (currentToken, existing)
+    }
+    previous?.onCancel()
+    return token
+  }
+
+  @discardableResult
+  private func remove(
+    messengerKey: Int64,
+    channelName: String,
+    subscriptionId: Int64,
+    token: UInt64
+  ) -> Bool {
+    let key = StreamKey(messengerKey: messengerKey, channelName: channelName)
+    let removed = lock.withLock { () -> Entry? in
+      guard subscriptions[key]?[subscriptionId]?.token == token else {
+        return nil
+      }
+      let existing = subscriptions[key]?.removeValue(forKey: subscriptionId)
+      if subscriptions[key]?.isEmpty == true {
+        subscriptions.removeValue(forKey: key)
+      }
+      return existing
+    }
+    let didRemove = removed != nil
+    // Keep removed alive past lock.unlock() so closure deallocation cannot re-enter lock.
+    withExtendedLifetime(removed) {}
+    return didRemove
+  }
+
+  private func cancel(messengerKey: Int64, channelName: String, subscriptionId: Int64) {
+    let key = StreamKey(messengerKey: messengerKey, channelName: channelName)
+    let action = lock.withLock { () -> (() -> Void)? in
+      let existing = subscriptions[key]?.removeValue(forKey: subscriptionId)?.onCancel
+      if subscriptions[key]?.isEmpty == true {
+        subscriptions.removeValue(forKey: key)
+      }
+      return existing
+    }
+    action?()
+  }
+
+  private func cancelAll(messenger: FlutterBinaryMessenger, channelName: String) {
+    let obj = messenger as AnyObject
+    let actions = lock.withLock { () -> [() -> Void] in
+      guard let messengerKey = messengerKeys.object(forKey: obj)?.int64Value else {
+        return []
+      }
+      let key = StreamKey(messengerKey: messengerKey, channelName: channelName)
+      return subscriptions.removeValue(forKey: key)?.values.map(\.onCancel) ?? []
+    }
+    for action in actions {
+      action()
+    }
+  }
+
+  private func setUpControlChannel(
+    binaryMessenger: FlutterBinaryMessenger,
+    channelName: String,
+    codec: FlutterStandardMessageCodec,
+    onListen: (
+      (
+        _ eventsChannel: FlutterBasicMessageChannel,
+        _ eventsChannelName: String,
+        _ messengerKey: Int64,
+        _ subscriptionId: Int64,
+        _ request: [Any?]
+      ) -> Void
+    )? = nil
+  ) {
+    let eventsChannelName = "\(channelName).events"
+    let controlChannel = FlutterBasicMessageChannel(
+      name: channelName, binaryMessenger: binaryMessenger, codec: codec)
+    cancelAll(messenger: binaryMessenger, channelName: eventsChannelName)
+    guard let onListen = onListen else {
+      controlChannel.setMessageHandler(nil)
+      return
+    }
+    let messengerKey = self.messengerKey(for: binaryMessenger)
+    let eventsChannel = FlutterBasicMessageChannel(
+      name: eventsChannelName, binaryMessenger: binaryMessenger, codec: codec)
+    controlChannel.setMessageHandler { message, reply in
+      let request = message as! [Any?]
+      let action = request[0] as! String
+      let subscriptionId = request[1] as? Int64 ?? (request[1] as! NSNumber).int64Value
+      if action == "cancel" {
+        self.cancel(
+          messengerKey: messengerKey, channelName: eventsChannelName, subscriptionId: subscriptionId
+        )
+        reply(wrapResult(nil))
+        return
+      }
+      guard action == "listen" else {
+        reply(
+          wrapError(
+            FlutterError(
+              code: "invalid-action",
+              message: "Unknown stream control action: \(action)",
+              details: nil)))
+        return
+      }
+      onListen(eventsChannel, eventsChannelName, messengerKey, subscriptionId, request)
+      reply(wrapResult(nil))
+    }
+  }
+
+  func setUpStreamChannel<Element>(
+    binaryMessenger: FlutterBinaryMessenger,
+    channelName: String,
+    codec: FlutterStandardMessageCodec,
+    onListen: (([Any?]) -> AsyncThrowingStream<Element, Error>)?
+  ) {
+    setUpControlChannel(
+      binaryMessenger: binaryMessenger,
+      channelName: channelName,
+      codec: codec,
+      onListen: onListen.map { handler in
+        { eventsChannel, eventsChannelName, messengerKey, subscriptionId, request in
+          self.collectStream(
+            eventsChannel: eventsChannel,
+            eventsChannelName: eventsChannelName,
+            messengerKey: messengerKey,
+            subscriptionId: subscriptionId,
+            stream: handler(request)
+          )
+        }
+      }
+    )
+  }
+
+  private func collectStream<Element>(
+    eventsChannel: FlutterBasicMessageChannel,
+    eventsChannelName: String,
+    messengerKey: Int64,
+    subscriptionId: Int64,
+    stream: AsyncThrowingStream<Element, Error>
+  ) {
+    let channelBox = EventChannelTestsPigeonChannelBox(eventsChannel)
+    let streamBox = EventChannelTestsPigeonStreamBox(stream)
+    let taskHandle = EventChannelTestsPigeonStreamTaskHandle()
+    let registrationToken = register(
+      messengerKey: messengerKey, channelName: eventsChannelName, subscriptionId: subscriptionId
+    ) {
+      channelBox.close()
+      taskHandle.cancel()
+    }
+    let task = Task { @MainActor in
+      do {
+        for try await event in streamBox.stream {
+          guard !Task.isCancelled,
+            channelBox.sendOnMain([
+              subscriptionId, EventChannelTestsPigeonStreamRegistry.dataFrameKind, event,
+            ])
+          else {
+            return
+          }
+        }
+        if !Task.isCancelled,
+          self.remove(
+            messengerKey: messengerKey,
+            channelName: eventsChannelName,
+            subscriptionId: subscriptionId,
+            token: registrationToken
+          )
+        {
+          channelBox.sendOnMain([
+            subscriptionId, EventChannelTestsPigeonStreamRegistry.doneFrameKind,
+          ])
+        }
+      } catch {
+        let wasActive = self.remove(
+          messengerKey: messengerKey,
+          channelName: eventsChannelName,
+          subscriptionId: subscriptionId,
+          token: registrationToken
+        )
+        if !Task.isCancelled, wasActive {
+          channelBox.sendOnMain(
+            [subscriptionId, EventChannelTestsPigeonStreamRegistry.errorFrameKind]
+              + wrapError(error))
+        }
+      }
+    }
+    taskHandle.attach(task)
+  }
+
+  func setUpCallbackChannel<Element>(
+    binaryMessenger: FlutterBinaryMessenger,
+    channelName: String,
+    codec: FlutterStandardMessageCodec,
+    onListen: (([Any?], EventChannelTestsPigeonEventSink<Element>) -> (() -> Void)?)?
+  ) {
+    setUpControlChannel(
+      binaryMessenger: binaryMessenger,
+      channelName: channelName,
+      codec: codec,
+      onListen: onListen.map { handler in
+        { eventsChannel, eventsChannelName, messengerKey, subscriptionId, request in
+          self.listenCallback(
+            eventsChannel: eventsChannel,
+            eventsChannelName: eventsChannelName,
+            messengerKey: messengerKey,
+            subscriptionId: subscriptionId
+          ) { (sink: EventChannelTestsPigeonEventSink<Element>) in
+            handler(request, sink)
+          }
+        }
+      }
+    )
+  }
+
+  private func listenCallback<Element>(
+    eventsChannel: FlutterBasicMessageChannel,
+    eventsChannelName: String,
+    messengerKey: Int64,
+    subscriptionId: Int64,
+    starter: (EventChannelTestsPigeonEventSink<Element>) -> (() -> Void)?
+  ) {
+    let channelBox = EventChannelTestsPigeonChannelBox(eventsChannel)
+    let sink = EventChannelTestsPigeonEventSink<Element>(
+      subscriptionId: subscriptionId, channelBox: channelBox)
+    let registrationToken = register(
+      messengerKey: messengerKey, channelName: eventsChannelName, subscriptionId: subscriptionId
+    ) {
+      channelBox.close()
+      sink.close()
+    }
+    sink.attachOnClosed {
+      _ = self.remove(
+        messengerKey: messengerKey,
+        channelName: eventsChannelName,
+        subscriptionId: subscriptionId,
+        token: registrationToken
+      )
+    }
+    let cancelCallback = starter(sink)
+    sink.attachCancel(cancelCallback)
+  }
+}
+
+/// Sink passed to `@asyncCallback` stream methods to emit typed events, errors, or completion.
+final class EventChannelTestsPigeonEventSink<ReturnType>: @unchecked Sendable {
+  private let subscriptionId: Int64
+  private let lock = NSLock()
+  private var channelBox: EventChannelTestsPigeonChannelBox?
+  private var onClosed: (@Sendable () -> Void)?
+  private var cancelCallback: (() -> Void)?
+  private var terminated = false
+
+  fileprivate init(
+    subscriptionId: Int64,
+    channelBox: EventChannelTestsPigeonChannelBox
+  ) {
+    self.subscriptionId = subscriptionId
+    self.channelBox = channelBox
+  }
+
+  fileprivate func attachOnClosed(_ onClosed: @escaping @Sendable () -> Void) {
+    lock.withLock {
+      if !terminated {
+        self.onClosed = onClosed
+      }
+    }
+  }
+
+  fileprivate func attachCancel(_ cancel: (() -> Void)?) {
+    guard let cancel = cancel else { return }
+    let shouldCancel = lock.withLock { () -> Bool in
+      if terminated {
+        return true
+      }
+      cancelCallback = cancel
+      return false
+    }
+    if shouldCancel {
+      cancel()
+    }
+  }
+
+  func success(_ value: ReturnType) {
+    let currentBox = lock.withLock { () -> EventChannelTestsPigeonChannelBox? in
+      guard !terminated else { return nil }
+      return channelBox
+    }
+    currentBox?.send([subscriptionId, EventChannelTestsPigeonStreamRegistry.dataFrameKind, value])
+  }
+
+  func error(code: String, message: String? = nil, details: Any? = nil) {
+    terminate(frame: [
+      subscriptionId, EventChannelTestsPigeonStreamRegistry.errorFrameKind, code, message, details,
+    ])
+  }
+
+  func endOfStream() {
+    terminate(frame: [subscriptionId, EventChannelTestsPigeonStreamRegistry.doneFrameKind])
+  }
+
+  private func terminate(frame: [Any?]) {
+    let result = lock.withLock {
+      () -> (EventChannelTestsPigeonChannelBox?, (@Sendable () -> Void)?, (() -> Void)?)? in
+      guard !terminated else { return nil }
+      terminated = true
+      let current = (channelBox, onClosed, cancelCallback)
+      channelBox = nil
+      onClosed = nil
+      cancelCallback = nil
+      return current
+    }
+    guard let (currentBox, closedAction, cancel) = result else { return }
+    if let currentBox {
+      currentBox.send(frame, closeAfterSend: true, completion: closedAction)
+    } else {
+      closedAction?()
+    }
+    cancel?()
+  }
+
+  fileprivate func close() {
+    let result = lock.withLock {
+      () -> (EventChannelTestsPigeonChannelBox?, (@Sendable () -> Void)?, (() -> Void)?)? in
+      guard !terminated else { return nil }
+      terminated = true
+      let current = (channelBox, onClosed, cancelCallback)
+      channelBox = nil
+      onClosed = nil
+      cancelCallback = nil
+      return current
+    }
+    guard let (currentBox, displacedOnClosed, cancel) = result else { return }
+    currentBox?.close()
+    cancel?()
+    // Keep displacedOnClosed alive past lock.unlock() so deallocation cannot re-enter lock.
+    withExtendedLifetime(displacedOnClosed) {}
+  }
+}
+
+enum EventEnum: Int, CaseIterable {
   case one = 0
   case two = 1
   case three = 2
@@ -112,14 +683,14 @@ enum EventEnum: Int {
   case fourHundredTwentyTwo = 4
 }
 
-enum AnotherEventEnum: Int {
+enum AnotherEventEnum: Int, CaseIterable {
   case justInCase = 0
 }
 
 /// A class containing all supported nullable types.
 ///
 /// Generated class from Pigeon that represents data sent in messages.
-class EventAllNullableTypes: Hashable {
+class EventAllNullableTypes: Hashable, CustomStringConvertible {
   init(
     aNullableBool: Bool? = nil,
     aNullableInt: Int64? = nil,
@@ -321,13 +892,87 @@ class EventAllNullableTypes: Hashable {
     ]
   }
   static func == (lhs: EventAllNullableTypes, rhs: EventAllNullableTypes) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
     if lhs === rhs {
       return true
     }
-    return deepEqualsEventChannelTests(lhs.toList(), rhs.toList())
+    return EventChannelTestsPigeonInternal.deepEquals(lhs.aNullableBool, rhs.aNullableBool)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.aNullableInt, rhs.aNullableInt)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.aNullableInt64, rhs.aNullableInt64)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.aNullableDouble, rhs.aNullableDouble)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.aNullableByteArray, rhs.aNullableByteArray)
+      && EventChannelTestsPigeonInternal.deepEquals(
+        lhs.aNullable4ByteArray, rhs.aNullable4ByteArray)
+      && EventChannelTestsPigeonInternal.deepEquals(
+        lhs.aNullable8ByteArray, rhs.aNullable8ByteArray)
+      && EventChannelTestsPigeonInternal.deepEquals(
+        lhs.aNullableFloatArray, rhs.aNullableFloatArray)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.aNullableEnum, rhs.aNullableEnum)
+      && EventChannelTestsPigeonInternal.deepEquals(
+        lhs.anotherNullableEnum, rhs.anotherNullableEnum)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.aNullableString, rhs.aNullableString)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.aNullableObject, rhs.aNullableObject)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.allNullableTypes, rhs.allNullableTypes)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.list, rhs.list)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.stringList, rhs.stringList)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.intList, rhs.intList)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.doubleList, rhs.doubleList)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.boolList, rhs.boolList)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.enumList, rhs.enumList)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.objectList, rhs.objectList)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.listList, rhs.listList)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.mapList, rhs.mapList)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.recursiveClassList, rhs.recursiveClassList)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.map, rhs.map)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.stringMap, rhs.stringMap)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.intMap, rhs.intMap)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.enumMap, rhs.enumMap)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.objectMap, rhs.objectMap)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.listMap, rhs.listMap)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.mapMap, rhs.mapMap)
+      && EventChannelTestsPigeonInternal.deepEquals(lhs.recursiveClassMap, rhs.recursiveClassMap)
   }
+
   func hash(into hasher: inout Hasher) {
-    deepHashEventChannelTests(value: toList(), hasher: &hasher)
+    hasher.combine("EventAllNullableTypes")
+    EventChannelTestsPigeonInternal.deepHash(value: aNullableBool, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullableInt, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullableInt64, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullableDouble, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullableByteArray, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullable4ByteArray, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullable8ByteArray, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullableFloatArray, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullableEnum, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: anotherNullableEnum, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullableString, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: aNullableObject, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: allNullableTypes, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: list, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: stringList, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: intList, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: doubleList, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: boolList, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: enumList, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: objectList, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: listList, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: mapList, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: recursiveClassList, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: map, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: stringMap, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: intMap, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: enumMap, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: objectMap, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: listMap, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: mapMap, hasher: &hasher)
+    EventChannelTestsPigeonInternal.deepHash(value: recursiveClassMap, hasher: &hasher)
+  }
+
+  public var description: String {
+    return
+      "EventAllNullableTypes(aNullableBool: \(String(describing: aNullableBool)), aNullableInt: \(String(describing: aNullableInt)), aNullableInt64: \(String(describing: aNullableInt64)), aNullableDouble: \(String(describing: aNullableDouble)), aNullableByteArray: \(String(describing: aNullableByteArray)), aNullable4ByteArray: \(String(describing: aNullable4ByteArray)), aNullable8ByteArray: \(String(describing: aNullable8ByteArray)), aNullableFloatArray: \(String(describing: aNullableFloatArray)), aNullableEnum: \(String(describing: aNullableEnum)), anotherNullableEnum: \(String(describing: anotherNullableEnum)), aNullableString: \(String(describing: aNullableString)), aNullableObject: \(String(describing: aNullableObject)), allNullableTypes: \(String(describing: allNullableTypes)), list: \(String(describing: list)), stringList: \(String(describing: stringList)), intList: \(String(describing: intList)), doubleList: \(String(describing: doubleList)), boolList: \(String(describing: boolList)), enumList: \(String(describing: enumList)), objectList: \(String(describing: objectList)), listList: \(String(describing: listList)), mapList: \(String(describing: mapList)), recursiveClassList: \(String(describing: recursiveClassList)), map: \(String(describing: map)), stringMap: \(String(describing: stringMap)), intMap: \(String(describing: intMap)), enumMap: \(String(describing: enumMap)), objectMap: \(String(describing: objectMap)), listMap: \(String(describing: listMap)), mapMap: \(String(describing: mapMap)), recursiveClassMap: \(String(describing: recursiveClassMap)))"
   }
 }
 
@@ -338,7 +983,7 @@ protocol PlatformEvent {
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
-struct IntEvent: PlatformEvent {
+struct IntEvent: PlatformEvent, Hashable, CustomStringConvertible {
   var value: Int64
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -355,15 +1000,24 @@ struct IntEvent: PlatformEvent {
     ]
   }
   static func == (lhs: IntEvent, rhs: IntEvent) -> Bool {
-    return deepEqualsEventChannelTests(lhs.toList(), rhs.toList())
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return EventChannelTestsPigeonInternal.deepEquals(lhs.value, rhs.value)
   }
+
   func hash(into hasher: inout Hasher) {
-    deepHashEventChannelTests(value: toList(), hasher: &hasher)
+    hasher.combine("IntEvent")
+    EventChannelTestsPigeonInternal.deepHash(value: value, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "IntEvent(value: \(String(describing: value)))"
   }
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
-struct StringEvent: PlatformEvent {
+struct StringEvent: PlatformEvent, Hashable, CustomStringConvertible {
   var value: String
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -380,15 +1034,24 @@ struct StringEvent: PlatformEvent {
     ]
   }
   static func == (lhs: StringEvent, rhs: StringEvent) -> Bool {
-    return deepEqualsEventChannelTests(lhs.toList(), rhs.toList())
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return EventChannelTestsPigeonInternal.deepEquals(lhs.value, rhs.value)
   }
+
   func hash(into hasher: inout Hasher) {
-    deepHashEventChannelTests(value: toList(), hasher: &hasher)
+    hasher.combine("StringEvent")
+    EventChannelTestsPigeonInternal.deepHash(value: value, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "StringEvent(value: \(String(describing: value)))"
   }
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
-struct BoolEvent: PlatformEvent {
+struct BoolEvent: PlatformEvent, Hashable, CustomStringConvertible {
   var value: Bool
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -405,15 +1068,24 @@ struct BoolEvent: PlatformEvent {
     ]
   }
   static func == (lhs: BoolEvent, rhs: BoolEvent) -> Bool {
-    return deepEqualsEventChannelTests(lhs.toList(), rhs.toList())
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return EventChannelTestsPigeonInternal.deepEquals(lhs.value, rhs.value)
   }
+
   func hash(into hasher: inout Hasher) {
-    deepHashEventChannelTests(value: toList(), hasher: &hasher)
+    hasher.combine("BoolEvent")
+    EventChannelTestsPigeonInternal.deepHash(value: value, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BoolEvent(value: \(String(describing: value)))"
   }
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
-struct DoubleEvent: PlatformEvent {
+struct DoubleEvent: PlatformEvent, Hashable, CustomStringConvertible {
   var value: Double
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -430,15 +1102,24 @@ struct DoubleEvent: PlatformEvent {
     ]
   }
   static func == (lhs: DoubleEvent, rhs: DoubleEvent) -> Bool {
-    return deepEqualsEventChannelTests(lhs.toList(), rhs.toList())
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return EventChannelTestsPigeonInternal.deepEquals(lhs.value, rhs.value)
   }
+
   func hash(into hasher: inout Hasher) {
-    deepHashEventChannelTests(value: toList(), hasher: &hasher)
+    hasher.combine("DoubleEvent")
+    EventChannelTestsPigeonInternal.deepHash(value: value, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "DoubleEvent(value: \(String(describing: value)))"
   }
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
-struct ObjectsEvent: PlatformEvent {
+struct ObjectsEvent: PlatformEvent, Hashable, CustomStringConvertible {
   var value: Any
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -455,15 +1136,24 @@ struct ObjectsEvent: PlatformEvent {
     ]
   }
   static func == (lhs: ObjectsEvent, rhs: ObjectsEvent) -> Bool {
-    return deepEqualsEventChannelTests(lhs.toList(), rhs.toList())
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return EventChannelTestsPigeonInternal.deepEquals(lhs.value, rhs.value)
   }
+
   func hash(into hasher: inout Hasher) {
-    deepHashEventChannelTests(value: toList(), hasher: &hasher)
+    hasher.combine("ObjectsEvent")
+    EventChannelTestsPigeonInternal.deepHash(value: value, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "ObjectsEvent(value: \(String(describing: value)))"
   }
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
-struct EnumEvent: PlatformEvent {
+struct EnumEvent: PlatformEvent, Hashable, CustomStringConvertible {
   var value: EventEnum
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -480,15 +1170,24 @@ struct EnumEvent: PlatformEvent {
     ]
   }
   static func == (lhs: EnumEvent, rhs: EnumEvent) -> Bool {
-    return deepEqualsEventChannelTests(lhs.toList(), rhs.toList())
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return EventChannelTestsPigeonInternal.deepEquals(lhs.value, rhs.value)
   }
+
   func hash(into hasher: inout Hasher) {
-    deepHashEventChannelTests(value: toList(), hasher: &hasher)
+    hasher.combine("EnumEvent")
+    EventChannelTestsPigeonInternal.deepHash(value: value, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "EnumEvent(value: \(String(describing: value)))"
   }
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
-struct ClassEvent: PlatformEvent {
+struct ClassEvent: PlatformEvent, Hashable, CustomStringConvertible {
   var value: EventAllNullableTypes
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -505,10 +1204,46 @@ struct ClassEvent: PlatformEvent {
     ]
   }
   static func == (lhs: ClassEvent, rhs: ClassEvent) -> Bool {
-    return deepEqualsEventChannelTests(lhs.toList(), rhs.toList())
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return EventChannelTestsPigeonInternal.deepEquals(lhs.value, rhs.value)
   }
+
   func hash(into hasher: inout Hasher) {
-    deepHashEventChannelTests(value: toList(), hasher: &hasher)
+    hasher.combine("ClassEvent")
+    EventChannelTestsPigeonInternal.deepHash(value: value, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "ClassEvent(value: \(String(describing: value)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct EmptyEvent: PlatformEvent, Hashable, CustomStringConvertible {
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> EmptyEvent? {
+
+    return EmptyEvent()
+  }
+  func toList() -> [Any?] {
+    return []
+  }
+  static func == (lhs: EmptyEvent, rhs: EmptyEvent) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return true
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("EmptyEvent")
+  }
+
+  public var description: String {
+    return "EmptyEvent()"
   }
 }
 
@@ -543,6 +1278,8 @@ private class EventChannelTestsPigeonCodecReader: FlutterStandardReader {
       return EnumEvent.fromList(self.readValue() as! [Any?])
     case 138:
       return ClassEvent.fromList(self.readValue() as! [Any?])
+    case 139:
+      return EmptyEvent.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
     }
@@ -581,6 +1318,9 @@ private class EventChannelTestsPigeonCodecWriter: FlutterStandardWriter {
     } else if let value = value as? ClassEvent {
       super.writeByte(138)
       super.writeValue(value.toList())
+    } else if let value = value as? EmptyEvent {
+      super.writeByte(139)
+      super.writeValue(value.toList())
     } else {
       super.writeValue(value)
     }
@@ -602,106 +1342,133 @@ class EventChannelTestsPigeonCodec: FlutterStandardMessageCodec, @unchecked Send
     readerWriter: EventChannelTestsPigeonCodecReaderWriter())
 }
 
-var eventChannelTestsPigeonMethodCodec = FlutterStandardMethodCodec(
-  readerWriter: EventChannelTestsPigeonCodecReaderWriter())
-
-private class PigeonStreamHandler<ReturnType>: NSObject, FlutterStreamHandler {
-  private let wrapper: PigeonEventChannelWrapper<ReturnType>
-  private var pigeonSink: PigeonEventSink<ReturnType>? = nil
-
-  init(wrapper: PigeonEventChannelWrapper<ReturnType>) {
-    self.wrapper = wrapper
-  }
-
-  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink)
-    -> FlutterError?
-  {
-    pigeonSink = PigeonEventSink<ReturnType>(events)
-    wrapper.onListen(withArguments: arguments, sink: pigeonSink!)
-    return nil
-  }
-
-  func onCancel(withArguments arguments: Any?) -> FlutterError? {
-    pigeonSink = nil
-    wrapper.onCancel(withArguments: arguments)
-    return nil
-  }
+/// Generated protocol from Pigeon that represents a handler of messages from Flutter.
+protocol StreamHostTestApi {
+  func streamNumbers(count: Int64, start: Int64) -> AsyncThrowingStream<Int64, Error>
+  func streamPlatformEvents() -> AsyncThrowingStream<PlatformEvent, Error>
+  func streamNullableInts() -> AsyncThrowingStream<Int64?, Error>
+  func streamError(customError: Bool) -> AsyncThrowingStream<Int64, Error>
+  func streamNullableEnumMap(filter: [EventEnum?: String?]?) -> AsyncThrowingStream<String?, Error>
+  func streamViaCallback(
+    prefix: String, count: Int64, sink: EventChannelTestsPigeonEventSink<String>
+  ) -> (() -> Void)?
+  func getCancelledStreamCount() throws -> Int64
+  func resetCancelledStreamCount() throws
 }
 
-class PigeonEventChannelWrapper<ReturnType> {
-  func onListen(withArguments arguments: Any?, sink: PigeonEventSink<ReturnType>) {}
-  func onCancel(withArguments arguments: Any?) {}
-}
-
-class PigeonEventSink<ReturnType> {
-  private let sink: FlutterEventSink
-
-  init(_ sink: @escaping FlutterEventSink) {
-    self.sink = sink
-  }
-
-  func success(_ value: ReturnType) {
-    sink(value)
-  }
-
-  func error(code: String, message: String?, details: Any?) {
-    sink(FlutterError(code: code, message: message, details: details))
-  }
-
-  func endOfStream() {
-    sink(FlutterEndOfEventStream)
-  }
-
-}
-
-class StreamIntsStreamHandler: PigeonEventChannelWrapper<Int64> {
-  static func register(
-    with messenger: FlutterBinaryMessenger,
-    instanceName: String = "",
-    streamHandler: StreamIntsStreamHandler
+/// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
+class StreamHostTestApiSetup {
+  private static let streamRegistry = EventChannelTestsPigeonStreamRegistry()
+  static var codec: FlutterStandardMessageCodec { EventChannelTestsPigeonCodec.shared }
+  /// Sets up an instance of `StreamHostTestApi` to handle messages through the `binaryMessenger`.
+  static func setUp(
+    binaryMessenger: FlutterBinaryMessenger, api: StreamHostTestApi?,
+    messageChannelSuffix: String = ""
   ) {
-    var channelName = "dev.flutter.pigeon.pigeon_integration_tests.EventChannelMethods.streamInts"
-    if !instanceName.isEmpty {
-      channelName += ".\(instanceName)"
+    let channelSuffix = messageChannelSuffix.count > 0 ? ".\(messageChannelSuffix)" : ""
+    streamRegistry.setUpStreamChannel(
+      binaryMessenger: binaryMessenger,
+      channelName:
+        "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamNumbers\(channelSuffix)",
+      codec: codec,
+      onListen: api.map { api in
+        { (request: [Any?]) in
+          let countArg = request[2] as! Int64
+          let startArg = request[3] as! Int64
+          return api.streamNumbers(count: countArg, start: startArg)
+        }
+      }
+    )
+    streamRegistry.setUpStreamChannel(
+      binaryMessenger: binaryMessenger,
+      channelName:
+        "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamPlatformEvents\(channelSuffix)",
+      codec: codec,
+      onListen: api.map { api in
+        { (_: [Any?]) in
+          return api.streamPlatformEvents()
+        }
+      }
+    )
+    streamRegistry.setUpStreamChannel(
+      binaryMessenger: binaryMessenger,
+      channelName:
+        "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamNullableInts\(channelSuffix)",
+      codec: codec,
+      onListen: api.map { api in
+        { (_: [Any?]) in
+          return api.streamNullableInts()
+        }
+      }
+    )
+    streamRegistry.setUpStreamChannel(
+      binaryMessenger: binaryMessenger,
+      channelName:
+        "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamError\(channelSuffix)",
+      codec: codec,
+      onListen: api.map { api in
+        { (request: [Any?]) in
+          let customErrorArg = request[2] as! Bool
+          return api.streamError(customError: customErrorArg)
+        }
+      }
+    )
+    streamRegistry.setUpStreamChannel(
+      binaryMessenger: binaryMessenger,
+      channelName:
+        "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamNullableEnumMap\(channelSuffix)",
+      codec: codec,
+      onListen: api.map { api in
+        { (request: [Any?]) in
+          let filterArg: [EventEnum?: String?]? = request[2] as? [EventEnum?: String?]
+          return api.streamNullableEnumMap(filter: filterArg)
+        }
+      }
+    )
+    streamRegistry.setUpCallbackChannel(
+      binaryMessenger: binaryMessenger,
+      channelName:
+        "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.streamViaCallback\(channelSuffix)",
+      codec: codec,
+      onListen: api.map { api in
+        { (request: [Any?], sink: EventChannelTestsPigeonEventSink<String>) in
+          let prefixArg = request[2] as! String
+          let countArg = request[3] as! Int64
+          return api.streamViaCallback(prefix: prefixArg, count: countArg, sink: sink)
+        }
+      }
+    )
+    let getCancelledStreamCountChannel = FlutterBasicMessageChannel(
+      name:
+        "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.getCancelledStreamCount\(channelSuffix)",
+      binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      getCancelledStreamCountChannel.setMessageHandler { _, reply in
+        do {
+          let result = try api.getCancelledStreamCount()
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      getCancelledStreamCountChannel.setMessageHandler(nil)
     }
-    let internalStreamHandler = PigeonStreamHandler<Int64>(wrapper: streamHandler)
-    let channel = FlutterEventChannel(
-      name: channelName, binaryMessenger: messenger, codec: eventChannelTestsPigeonMethodCodec)
-    channel.setStreamHandler(internalStreamHandler)
-  }
-}
-
-class StreamEventsStreamHandler: PigeonEventChannelWrapper<PlatformEvent> {
-  static func register(
-    with messenger: FlutterBinaryMessenger,
-    instanceName: String = "",
-    streamHandler: StreamEventsStreamHandler
-  ) {
-    var channelName = "dev.flutter.pigeon.pigeon_integration_tests.EventChannelMethods.streamEvents"
-    if !instanceName.isEmpty {
-      channelName += ".\(instanceName)"
+    let resetCancelledStreamCountChannel = FlutterBasicMessageChannel(
+      name:
+        "dev.flutter.pigeon.pigeon_integration_tests.StreamHostTestApi.resetCancelledStreamCount\(channelSuffix)",
+      binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      resetCancelledStreamCountChannel.setMessageHandler { _, reply in
+        do {
+          try api.resetCancelledStreamCount()
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      resetCancelledStreamCountChannel.setMessageHandler(nil)
     }
-    let internalStreamHandler = PigeonStreamHandler<PlatformEvent>(wrapper: streamHandler)
-    let channel = FlutterEventChannel(
-      name: channelName, binaryMessenger: messenger, codec: eventChannelTestsPigeonMethodCodec)
-    channel.setStreamHandler(internalStreamHandler)
-  }
-}
-
-class StreamConsistentNumbersStreamHandler: PigeonEventChannelWrapper<Int64> {
-  static func register(
-    with messenger: FlutterBinaryMessenger,
-    instanceName: String = "",
-    streamHandler: StreamConsistentNumbersStreamHandler
-  ) {
-    var channelName =
-      "dev.flutter.pigeon.pigeon_integration_tests.EventChannelMethods.streamConsistentNumbers"
-    if !instanceName.isEmpty {
-      channelName += ".\(instanceName)"
-    }
-    let internalStreamHandler = PigeonStreamHandler<Int64>(wrapper: streamHandler)
-    let channel = FlutterEventChannel(
-      name: channelName, binaryMessenger: messenger, codec: eventChannelTestsPigeonMethodCodec)
-    channel.setStreamHandler(internalStreamHandler)
   }
 }

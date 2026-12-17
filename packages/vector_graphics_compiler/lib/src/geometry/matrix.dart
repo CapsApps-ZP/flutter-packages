@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 import '../../vector_graphics_compiler.dart';
 
+import '../util.dart';
 import 'basic_types.dart';
 
 /// An immutable affine matrix, a 3x3 column-major-order matrix in which the
@@ -16,15 +17,8 @@ import 'basic_types.dart';
 class AffineMatrix {
   /// Creates an immutable affine matrix. To work with the identity matrix, use
   /// the [identity] property.
-  const AffineMatrix(
-    this.a,
-    this.b,
-    this.c,
-    this.d,
-    this.e,
-    this.f, [
-    double? m4_10,
-  ]) : _m4_10 = m4_10 ?? (1.0 * a);
+  const AffineMatrix(this.a, this.b, this.c, this.d, this.e, this.f, [double? m4_10])
+    : _m4_10 = m4_10 ?? (1.0 * a);
 
   /// The identity affine matrix.
   static const AffineMatrix identity = AffineMatrix(1, 0, 0, 1, 0, 0);
@@ -50,17 +44,27 @@ class AffineMatrix {
   /// Translations can affect this value, so we have to track it.
   final double _m4_10;
 
+  /// The scale factor along the X axis, including rotation.
+  double get xScale => math.sqrt(a * a + c * c);
+
+  /// The scale factor along the Y axis, including rotation.
+  double get yScale => math.sqrt(b * b + d * d);
+
   /// Calculates the scale for a stroke width based on the average of the x- and
   /// y-axis scales of this matrix.
+  ///
+  /// A null [width] is the initial SVG stroke width of 1, which also scales. It
+  /// stays null if this matrix has no scale to apply.
   double? scaleStrokeWidth(double? width) {
-    if (width == null || (a == 1 && d == 1)) {
+    if (a == 1 && d == 1 && b == 0 && c == 0) {
       return width;
     }
 
-    final double xScale = math.sqrt(a * a + c * c);
-    final double yScale = math.sqrt(b * b + d * d);
-
-    return (xScale + yScale) / 2 * width;
+    final double scale = (xScale + yScale) / 2;
+    if ((scale - 1).abs() < precisionErrorTolerance) {
+      return width;
+    }
+    return scale * (width ?? 1);
   }
 
   /// Creates a new affine matrix rotated by `radians`.
@@ -104,15 +108,7 @@ class AffineMatrix {
 
   /// Creates a new affine matrix, translated along the x and y axis.
   AffineMatrix translated(double x, double y) {
-    return AffineMatrix(
-      a,
-      b,
-      c,
-      d,
-      (a * x) + (c * y) + e,
-      (b * x) + (d * y) + f,
-      _m4_10,
-    );
+    return AffineMatrix(a, b, c, d, (a * x) + (c * y) + e, (b * x) + (d * y) + f, _m4_10);
   }
 
   /// Creates a new affine matrix, skewed along the x axis.
@@ -160,10 +156,7 @@ class AffineMatrix {
 
   /// Maps `point` using the values of this matrix.
   Point transformPoint(Point point) {
-    return Point(
-      (a * point.x) + (c * point.y) + e,
-      (b * point.x) + (d * point.y) + f,
-    );
+    return Point((a * point.x) + (c * point.y) + e, (b * point.x) + (d * point.y) + f);
   }
 
   /// Maps `rect` using the values of this matrix.
@@ -198,7 +191,8 @@ class AffineMatrix {
   }
 
   @override
-  String toString() => '''
+  String toString() =>
+      '''
 [ $a, $c, $e ]
 [ $b, $d, $f ]
 [ 0.0, 0.0, 1.0 ] // _m4_10 = $_m4_10
@@ -214,7 +208,7 @@ class AffineMatrix {
 /// The transformed rect is then projected back into the plane with z equals
 /// 0.0 before computing its bounding rect.
 Rect _transformRect(Float64List transform, Rect rect) {
-  final Float64List storage = transform;
+  final storage = transform;
   final double x = rect.left;
   final double y = rect.top;
   final double w = rect.right - x;
@@ -379,8 +373,8 @@ Rect _transformRect(Float64List transform, Rect rect) {
   final double ry = storage[1] * x + storage[5] * y + storage[13];
 
   if (storage[3] == 0.0 && storage[7] == 0.0 && storage[15] == 1.0) {
-    double left = rx;
-    double right = rx;
+    var left = rx;
+    var right = rx;
     if (wx < 0) {
       left += wx;
     } else {
@@ -392,8 +386,8 @@ Rect _transformRect(Float64List transform, Rect rect) {
       right += hx;
     }
 
-    double top = ry;
-    double bottom = ry;
+    var top = ry;
+    var bottom = ry;
     if (wy < 0) {
       top += wy;
     } else {
@@ -430,13 +424,13 @@ Rect _transformRect(Float64List transform, Rect rect) {
 }
 
 double _min4(double a, double b, double c, double d) {
-  final double e = (a < b) ? a : b;
-  final double f = (c < d) ? c : d;
+  final e = (a < b) ? a : b;
+  final f = (c < d) ? c : d;
   return (e < f) ? e : f;
 }
 
 double _max4(double a, double b, double c, double d) {
-  final double e = (a > b) ? a : b;
-  final double f = (c > d) ? c : d;
+  final e = (a > b) ? a : b;
+  final f = (c > d) ? c : d;
   return (e > f) ? e : f;
 }

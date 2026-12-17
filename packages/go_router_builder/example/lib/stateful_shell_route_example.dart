@@ -5,7 +5,7 @@
 // ignore_for_file: public_member_api_docs, unreachable_from_main
 
 import 'package:collection/collection.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 
 part 'stateful_shell_route_example.g.dart';
@@ -180,18 +180,17 @@ class AnimatedBranchContainer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Stack(
-      children:
-          children.mapIndexed((int index, Widget navigator) {
-            return AnimatedScale(
-              scale: index == currentIndex ? 1 : 1.5,
-              duration: const Duration(milliseconds: 400),
-              child: AnimatedOpacity(
-                opacity: index == currentIndex ? 1 : 0,
-                duration: const Duration(milliseconds: 400),
-                child: _branchNavigatorWrapper(index, navigator),
-              ),
-            );
-          }).toList(),
+      children: children.mapIndexed((int index, Widget navigator) {
+        return AnimatedScale(
+          scale: index == currentIndex ? 1 : 1.5,
+          duration: const Duration(milliseconds: 400),
+          child: AnimatedOpacity(
+            opacity: index == currentIndex ? 1 : 0,
+            duration: const Duration(milliseconds: 400),
+            child: _branchNavigatorWrapper(index, navigator),
+          ),
+        );
+      }).toList(),
     );
   }
 

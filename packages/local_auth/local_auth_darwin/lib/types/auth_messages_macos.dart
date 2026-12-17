@@ -3,44 +3,37 @@
 // found in the LICENSE file.
 
 import 'package:flutter/foundation.dart';
-import 'package:intl/intl.dart';
 import 'package:local_auth_platform_interface/types/auth_messages.dart';
 
 /// Class wrapping all authentication messages needed on macOS.
-/// Provides default values for all messages.
 @immutable
 class MacOSAuthMessages extends AuthMessages {
   /// Constructs a new instance.
   const MacOSAuthMessages({
-    this.lockOut,
-    this.goToSettingsDescription,
+    @Deprecated('This parameter is unused and will be removed in a future release.')
     this.cancelButton,
     this.localizedFallbackTitle,
   });
 
-  /// Message advising the user to re-enable biometrics on their device.
-  final String? lockOut;
-
-  /// Message advising the user to go to the settings and configure Biometrics
-  /// for their device.
-  final String? goToSettingsDescription;
-
   /// Message shown on a button that the user can click to leave the current
   /// dialog.
   /// Maximum 30 characters.
+  @Deprecated('This field is unused and will be removed in a future release.')
   final String? cancelButton;
 
   /// The localized title for the fallback button in the dialog presented to
   /// the user during authentication.
+  ///
+  /// Set this to an empty string to hide the fallback button.
   final String? localizedFallbackTitle;
 
   @override
   Map<String, String> get args {
     return <String, String>{
-      'lockOut': lockOut ?? macOSLockOut,
+      // TODO(team-ecosystem): Remove unused localization messages.
+      // See: https://github.com/flutter/flutter/issues/198178
       'okButton': cancelButton ?? macOSCancelButton,
-      if (localizedFallbackTitle != null)
-        'localizedFallbackTitle': localizedFallbackTitle!,
+      if (localizedFallbackTitle != null) 'localizedFallbackTitle': localizedFallbackTitle!,
     };
   }
 
@@ -49,44 +42,20 @@ class MacOSAuthMessages extends AuthMessages {
       identical(this, other) ||
       other is MacOSAuthMessages &&
           runtimeType == other.runtimeType &&
-          lockOut == other.lockOut &&
+          // TODO(team-ecosystem): Remove unused localization messages.
+          // See: https://github.com/flutter/flutter/issues/198178
           cancelButton == other.cancelButton &&
           localizedFallbackTitle == other.localizedFallbackTitle;
 
   @override
-  int get hashCode => Object.hash(
-    super.hashCode,
-    lockOut,
-    cancelButton,
-    localizedFallbackTitle,
-  );
+  // TODO(team-ecosystem): Remove unused localization messages.
+  // See: https://github.com/flutter/flutter/issues/198178
+  int get hashCode => Object.hash(super.hashCode, cancelButton, localizedFallbackTitle);
 }
 
-// Default Strings for MacOSAuthMessages plugin. Currently supports English.
-// Intl.message must be string literals.
-
-/// Message advising the user to re-enable biometrics on their device.
-/// It shows in a dialog on macOS.
-String get macOSLockOut => Intl.message(
-  'Biometric authentication is disabled. Please restart your computer and try again.',
-  desc: 'Message advising the user to re-enable biometrics on their device.',
-);
-
-/// Message advising the user to go to the settings and configure Biometrics
-/// for their device.
-String get macOSGoToSettingsDescription => Intl.message(
-  'Biometric authentication is not set up on your device. Please enable '
-  'Touch ID on your computer in the Settings app.',
-  desc:
-      'Message advising the user to go to the settings and configure Biometrics '
-      'for their device.',
-);
+// Default unlocalized English string for MacOSAuthMessages.
 
 /// Message shown on a button that the user can click to leave the current
 /// dialog.
-String get macOSCancelButton => Intl.message(
-  'OK',
-  desc:
-      'Message showed on a button that the user can click to leave the '
-      'current dialog. Maximum 30 characters.',
-);
+@Deprecated('This getter is unused and will be removed in a future release.')
+String get macOSCancelButton => 'OK';

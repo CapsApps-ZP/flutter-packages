@@ -1,6 +1,17 @@
-## NEXT
+## 3.1.7
 
-* Updates minimum supported SDK version to Flutter 3.29/Dart 3.7.
+* Fixes an issue where in-place unescaping of `file:` URLs retains trailing bytes after the null terminator.
+* Updates minimum supported SDK version to Flutter 3.44/Dart 3.12.
+
+## 3.1.6
+
+* Updates pigeon dev_dependency to ^27.3.2 for analyzer 14 compatibility.
+* Updates minimum supported SDK version to Flutter 3.38/Dart 3.10.
+
+## 3.1.5
+
+* Updates to Pigeon 26.
+* Updates minimum supported SDK version to Flutter 3.32/Dart 3.8.
 
 ## 3.1.4
 

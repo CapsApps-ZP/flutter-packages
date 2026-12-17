@@ -14,8 +14,8 @@ void main() {
   });
 
   test('ColorMapper updates the cache', () async {
-    const TestLoader loaderA = TestLoader();
-    const TestLoader loaderB = TestLoader(colorMapper: _TestColorMapper());
+    const loaderA = TestLoader();
+    const loaderB = TestLoader(colorMapper: _TestColorMapper());
     final ByteData bytesA = await loaderA.loadBytes(null);
     final ByteData bytesB = await loaderB.loadBytes(null);
     expect(identical(bytesA, bytesB), false);
@@ -23,12 +23,8 @@ void main() {
   });
 
   test('SvgTheme updates the cache', () async {
-    const TestLoader loaderA = TestLoader(
-      theme: SvgTheme(currentColor: Color(0xFFABCDEF)),
-    );
-    const TestLoader loaderB = TestLoader(
-      theme: SvgTheme(currentColor: Color(0xFFFEDCBA)),
-    );
+    const loaderA = TestLoader(theme: SvgTheme(currentColor: Color(0xFFABCDEF)));
+    const loaderB = TestLoader(theme: SvgTheme(currentColor: Color(0xFFFEDCBA)));
     final ByteData bytesA = await loaderA.loadBytes(null);
     final ByteData bytesB = await loaderB.loadBytes(null);
     expect(identical(bytesA, bytesB), false);
@@ -36,7 +32,7 @@ void main() {
   });
 
   test('Uses the cache', () async {
-    const TestLoader loader = TestLoader();
+    const loader = TestLoader();
     final ByteData bytes = await loader.loadBytes(null);
     final ByteData bytes2 = await loader.loadBytes(null);
     expect(identical(bytes, bytes2), true);
@@ -45,7 +41,7 @@ void main() {
 
   test('Empty cache', () async {
     svg.cache.maximumSize = 0;
-    const TestLoader loader = TestLoader();
+    const loader = TestLoader();
     final ByteData bytes = await loader.loadBytes(null);
     final ByteData bytes2 = await loader.loadBytes(null);
     expect(identical(bytes, bytes2), false);
@@ -53,28 +49,24 @@ void main() {
   });
 
   test('AssetLoader respects packages', () async {
-    final TestBundle bundle = TestBundle(<String, ByteData>{
+    final bundle = TestBundle(<String, ByteData>{
       'foo': Uint8List(0).buffer.asByteData(),
       'packages/packageName/foo': Uint8List(1).buffer.asByteData(),
     });
-    final SvgAssetLoader loader = SvgAssetLoader('foo', assetBundle: bundle);
-    final SvgAssetLoader packageLoader = SvgAssetLoader(
-      'foo',
-      assetBundle: bundle,
-      packageName: 'packageName',
-    );
+    final loader = SvgAssetLoader('foo', assetBundle: bundle);
+    final packageLoader = SvgAssetLoader('foo', assetBundle: bundle, packageName: 'packageName');
     expect((await loader.prepareMessage(null))!.lengthInBytes, 0);
     expect((await packageLoader.prepareMessage(null))!.lengthInBytes, 1);
   });
 
   test('AssetLoader correctly accesses buffer', () async {
     final ByteBuffer buffer = utf8.encode('foobar').buffer;
-    final TestBundle bundle = TestBundle(<String, ByteData>{
+    final bundle = TestBundle(<String, ByteData>{
       'foo': buffer.asByteData(0, 3),
       'bar': buffer.asByteData(3, 3),
     });
-    final SvgAssetLoader loaderFoo = SvgAssetLoader('foo', assetBundle: bundle);
-    final SvgAssetLoader loaderBar = SvgAssetLoader('bar', assetBundle: bundle);
+    final loaderFoo = SvgAssetLoader('foo', assetBundle: bundle);
+    final loaderBar = SvgAssetLoader('bar', assetBundle: bundle);
     final ByteData? byteDataFoo = await loaderFoo.prepareMessage(null);
     final ByteData? byteDataBar = await loaderBar.prepareMessage(null);
 
@@ -91,11 +83,11 @@ void main() {
   });
 
   test('SvgNetworkLoader closes internal client', () async {
-    final List<VerifyCloseClient> createdClients = <VerifyCloseClient>[];
+    final createdClients = <VerifyCloseClient>[];
 
     await http.runWithClient(
       () async {
-        const SvgNetworkLoader loader = SvgNetworkLoader('');
+        const loader = SvgNetworkLoader('');
 
         expect(createdClients, isEmpty);
         await loader.prepareMessage(null);
@@ -104,7 +96,7 @@ void main() {
         expect(createdClients[0].closeCalled, isTrue);
       },
       () {
-        final VerifyCloseClient client = VerifyCloseClient();
+        final client = VerifyCloseClient();
         createdClients.add(client);
         return client;
       },
@@ -112,15 +104,66 @@ void main() {
   });
 
   test("SvgNetworkLoader doesn't close passed client", () async {
-    final VerifyCloseClient client = VerifyCloseClient();
-    final SvgNetworkLoader loader = SvgNetworkLoader(
-      '',
-      httpClient: client as http.Client,
-    );
+    final client = VerifyCloseClient();
+    final loader = SvgNetworkLoader('', httpClient: client as http.Client);
 
     expect(client.closeCalled, isFalse);
     await loader.prepareMessage(null);
     expect(client.closeCalled, isFalse);
+  });
+
+  test('SvgNetworkLoader throws on a non-2xx response and still closes its client', () async {
+    final createdClients = <VerifyCloseClient>[];
+
+    await http.runWithClient(
+      () async {
+        const loader = SvgNetworkLoader('https://example.com/a.svg');
+
+        await expectLater(
+          loader.prepareMessage(null),
+          throwsA(
+            isA<http.ClientException>()
+                .having((http.ClientException e) => e.message, 'message', contains('404'))
+                .having(
+                  (http.ClientException e) => e.uri,
+                  'uri',
+                  Uri.parse('https://example.com/a.svg'),
+                ),
+          ),
+        );
+        expect(createdClients[0].closeCalled, isTrue);
+      },
+      () {
+        final client = VerifyCloseClient(statusCode: 404);
+        createdClients.add(client);
+        return client;
+      },
+    );
+  });
+
+  test('SvgNetworkLoader returns the body of a 200 response', () async {
+    final client = VerifyCloseClient(body: '<svg/>');
+    final loader = SvgNetworkLoader('', httpClient: client as http.Client);
+
+    expect(await loader.prepareMessage(null), utf8.encode('<svg/>'));
+  });
+
+  test('SvgNetworkLoader throws on a malformed URL without creating a client', () async {
+    final createdClients = <VerifyCloseClient>[];
+
+    await http.runWithClient(
+      () async {
+        const loader = SvgNetworkLoader('http://[invalid');
+
+        await expectLater(loader.prepareMessage(null), throwsFormatException);
+        expect(createdClients, isEmpty);
+      },
+      () {
+        final client = VerifyCloseClient();
+        createdClients.add(client);
+        return client;
+      },
+    );
   });
 }
 
@@ -147,11 +190,7 @@ class TestLoader extends SvgLoader<void> {
 
   @override
   SvgCacheKey cacheKey(BuildContext? context) {
-    return SvgCacheKey(
-      theme: theme,
-      colorMapper: colorMapper,
-      keyData: keyName,
-    );
+    return SvgCacheKey(theme: theme, colorMapper: colorMapper, keyData: keyName);
   }
 }
 
@@ -159,22 +198,21 @@ class _TestColorMapper extends ColorMapper {
   const _TestColorMapper();
 
   @override
-  Color substitute(
-    String? id,
-    String elementName,
-    String attributeName,
-    Color color,
-  ) {
+  Color substitute(String? id, String elementName, String attributeName, Color color) {
     return color;
   }
 }
 
 class VerifyCloseClient extends Fake implements http.Client {
+  VerifyCloseClient({this.statusCode = 200, this.body = ''});
+
+  final int statusCode;
+  final String body;
   bool closeCalled = false;
 
   @override
   Future<http.Response> get(Uri url, {Map<String, String>? headers}) async {
-    return http.Response('', 200);
+    return http.Response(body, statusCode);
   }
 
   @override

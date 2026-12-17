@@ -1,6 +1,17 @@
 ## NEXT
 
+* Updates minimum supported SDK version to Flutter 3.44/Dart 3.12.
+
+## 2.11.2
+
+* Documents that `getLostData` must clear the stored lost data once it is
+  returned, so subsequent calls return an empty result.
+* Updates minimum supported SDK version to Flutter 3.41/Dart 3.11.
+
+## 2.11.1
+
 * Updates minimum supported SDK version to Flutter 3.29/Dart 3.7.
+* Fixes typo in limit parameter validation error messages.
 
 ## 2.11.0
 

@@ -144,10 +144,15 @@ public class ProxyApiRegistrar extends CameraXLibraryPigeonProxyApiRegistrar {
       "deprecation") // getSystemService was the way of getting the default display prior to API 30
   @Nullable
   Display getDisplay() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isDestroyed()) {
+      return null;
+    }
+
     if (sdkIsAtLeast(Build.VERSION_CODES.R)) {
-      return getContext().getDisplay();
+      return activity.getDisplay();
     } else {
-      return ((WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE))
+      return ((WindowManager) activity.getSystemService(Context.WINDOW_SERVICE))
           .getDefaultDisplay();
     }
   }
@@ -220,6 +225,18 @@ public class ProxyApiRegistrar extends CameraXLibraryPigeonProxyApiRegistrar {
 
   @NonNull
   @Override
+  public PigeonApiTransformationInfo getPigeonApiTransformationInfo() {
+    return new TransformationInfoProxyApi(this);
+  }
+
+  @NonNull
+  @Override
+  public PigeonApiTransformationInfoListener getPigeonApiTransformationInfoListener() {
+    return new TransformationInfoListenerProxyApi(this);
+  }
+
+  @NonNull
+  @Override
   public PigeonApiPreview getPigeonApiPreview() {
     if (previewProxyApi == null) {
       previewProxyApi = new PreviewProxyApi(this);
@@ -243,6 +260,24 @@ public class ProxyApiRegistrar extends CameraXLibraryPigeonProxyApiRegistrar {
   @Override
   public PigeonApiVideoRecordEventListener getPigeonApiVideoRecordEventListener() {
     return new VideoRecordEventListenerProxyApi(this);
+  }
+
+  @NonNull
+  @Override
+  public PigeonApiRecordingStats getPigeonApiRecordingStats() {
+    return new RecordingStatsProxyApi(this);
+  }
+
+  @NonNull
+  @Override
+  public PigeonApiVideoRecordEvent getPigeonApiVideoRecordEvent() {
+    return new VideoRecordEventProxyApi(this);
+  }
+
+  @NonNull
+  @Override
+  public PigeonApiVideoRecordEventFinalize getPigeonApiVideoRecordEventFinalize() {
+    return new VideoRecordEventFinalizeProxyApi(this);
   }
 
   @NonNull

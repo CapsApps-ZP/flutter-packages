@@ -22,7 +22,10 @@ Future<void> runTests(
 }) async {
   final String baseDir = p.dirname(p.dirname(Platform.script.toFilePath()));
   if (runGeneration) {
-    await _runGenerate(baseDir, ciMode: ciMode);
+    final int exitCode = await _runGenerate(baseDir, ciMode: ciMode);
+    if (exitCode != 0) {
+      exit(exitCode);
+    }
   }
 
   if (runFormat) {
@@ -32,16 +35,16 @@ Future<void> runTests(
   await _runTests(testsToRun, ciMode: ciMode);
 
   if (includeOverflow) {
-    await _runGenerate(baseDir, ciMode: ciMode, includeOverflow: true);
+    final int exitCode = await _runGenerate(baseDir, ciMode: ciMode, includeOverflow: true);
+    if (exitCode != 0) {
+      exit(exitCode);
+    }
 
     // TODO(tarrinneal): Remove linux filter once overflow class is added to gobject generator.
     // https://github.com/flutter/flutter/issues/152916
     await _runTests(
       testsToRun
-          .where(
-            (String test) =>
-                test.contains('integration') && !test.contains('linux'),
-          )
+          .where((String test) => test.contains('integration') && !test.contains('linux'))
           .toList(),
       ciMode: ciMode,
     );
@@ -57,7 +60,7 @@ Future<void> runTests(
 }
 
 // Pre-generate the necessary common output files.
-Future<void> _runGenerate(
+Future<int> _runGenerate(
   String baseDir, {
   required bool ciMode,
   bool includeOverflow = false,
@@ -74,13 +77,12 @@ Future<void> _runGenerate(
   } else {
     print('Generation failed; see above for errors.');
   }
+  return generateExitCode;
 }
 
 Future<void> _runFormat(String baseDir, {required bool ciMode}) async {
   _printHeading('Formatting generated output', ciMode: ciMode);
-  final int formatExitCode = await formatAllFiles(
-    repositoryRoot: p.dirname(p.dirname(baseDir)),
-  );
+  final int formatExitCode = await formatAllFiles(repositoryRoot: p.dirname(p.dirname(baseDir)));
   if (formatExitCode != 0) {
     print('Formatting failed; see above for errors.');
     exit(formatExitCode);
@@ -88,7 +90,7 @@ Future<void> _runFormat(String baseDir, {required bool ciMode}) async {
 }
 
 Future<void> _runTests(List<String> testsToRun, {required bool ciMode}) async {
-  for (final String test in testsToRun) {
+  for (final test in testsToRun) {
     final TestInfo? info = testSuites[test];
     if (info != null) {
       _printHeading('Running $test', ciMode: ciMode);
@@ -107,9 +109,9 @@ Future<void> _runTests(List<String> testsToRun, {required bool ciMode}) async {
 }
 
 void _printHeading(String heading, {required bool ciMode}) {
-  String timestamp = '';
+  var timestamp = '';
   if (ciMode) {
-    final DateTime now = DateTime.now();
+    final now = DateTime.now();
     timestamp = ' [start time ${now.hour}:${now.minute}:${now.second}]';
   }
   print('##############################');

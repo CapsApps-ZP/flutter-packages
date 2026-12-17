@@ -129,9 +129,19 @@ class ClassEvent extends PlatformEvent {
   final EventAllNullableTypes value;
 }
 
-@EventChannelApi()
-abstract class EventChannelMethods {
-  int streamInts();
-  PlatformEvent streamEvents();
-  int streamConsistentNumbers();
+class EmptyEvent extends PlatformEvent {}
+
+@HostApi()
+abstract class StreamHostTestApi {
+  Stream<int> streamNumbers({int count = 5, int start = 0});
+  Stream<PlatformEvent> streamPlatformEvents();
+  Stream<int?> streamNullableInts();
+  Stream<int> streamError(bool customError);
+  Stream<String?> streamNullableEnumMap(Map<EventEnum?, String?>? filter);
+
+  @asyncCallback
+  Stream<String> streamViaCallback(String prefix, int count);
+
+  int getCancelledStreamCount();
+  void resetCancelledStreamCount();
 }

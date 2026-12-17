@@ -6,6 +6,7 @@
 
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -20,6 +21,7 @@ import '../vector_instructions.dart';
 import 'clipping_optimizer.dart';
 import 'color_mapper.dart';
 import 'colors.dart';
+import 'constants.dart';
 import 'masking_optimizer.dart';
 import 'node.dart';
 import 'numbers.dart' as numbers show parseDoubleWithUnits;
@@ -34,11 +36,11 @@ import 'visitor.dart';
 
 final Set<String> _unhandledElements = <String>{'title', 'desc'};
 
-typedef _ParseFunc =
-    void Function(SvgParser parserState, bool warningsAsErrors);
+typedef _ParseFunc = void Function(SvgParser parserState, bool warningsAsErrors);
 typedef _PathFunc = Path? Function(SvgParser parserState);
 
 final RegExp _whitespacePattern = RegExp(r'\s');
+final RegExp _stdDeviationDelimiter = RegExp(r'[\s,]+');
 
 const Map<String, _ParseFunc> _svgElementParsers = <String, _ParseFunc>{
   'svg': _Elements.svg,
@@ -54,6 +56,7 @@ const Map<String, _ParseFunc> _svgElementParsers = <String, _ParseFunc>{
   'image': _Elements.image,
   'text': _Elements.textOrTspan,
   'tspan': _Elements.textOrTspan,
+  'filter': _Elements.filter,
 };
 
 const Map<String, _PathFunc> _svgPathFuncs = <String, _PathFunc>{
@@ -73,7 +76,7 @@ class _Elements {
 
     // TODO(dnfield): Support nested SVG elements. https://github.com/dnfield/flutter_svg/issues/132
     if (parserState._root != null) {
-      const String errorMessage = 'Unsupported nested <svg> element.';
+      const errorMessage = 'Unsupported nested <svg> element.';
       if (warningsAsErrors) {
         throw UnsupportedError(errorMessage);
       }
@@ -106,7 +109,7 @@ class _Elements {
     }
     final ParentNode parent = parserState.currentGroup!;
 
-    final ParentNode group = ParentNode(parserState._currentAttributes);
+    final group = ParentNode(parserState._currentAttributes);
 
     parent.addChild(
       group,
@@ -128,7 +131,7 @@ class _Elements {
     final ParentNode parent = parserState.currentGroup!;
     final XmlStartElementEvent element = parserState._currentStartElement!;
 
-    final TextPositionNode group = TextPositionNode(
+    final group = TextPositionNode(
       parserState._currentAttributes,
       reset: element.localName == 'text',
     );
@@ -147,21 +150,209 @@ class _Elements {
   }
 
   static void symbol(SvgParser parserState, bool warningsAsErrors) {
-    final ParentNode group = ParentNode(parserState._currentAttributes);
+    final group = ParentNode(parserState._currentAttributes);
     parserState.addGroup(parserState._currentStartElement!, group);
     return;
   }
 
+  static void filter(SvgParser parserState, bool warningsAsErrors) {
+    if (parserState._currentStartElement?.isSelfClosing ?? false) {
+      return;
+    }
+    final String id = parserState.buildUrlIri();
+
+    final primitives = <String, _FilterPrimitive>{};
+    String? lastResult;
+    var primitiveCount = 0;
+
+    List<String>? currentMergeInputs;
+    String? currentMergeResult;
+    var hasUnsupportedPrimitive = false;
+
+    for (final XmlEvent event in parserState._readSubtree()) {
+      if (event is XmlEndElementEvent) {
+        if (event.localName == 'feMerge') {
+          if (currentMergeResult != null && currentMergeInputs != null) {
+            primitives[currentMergeResult] = _FilterPrimitive(
+              type: 'merge',
+              inputs: currentMergeInputs,
+            );
+            lastResult = currentMergeResult;
+            currentMergeResult = null;
+            currentMergeInputs = null;
+          }
+        }
+        continue;
+      }
+      if (event is XmlStartElementEvent) {
+        final String localName = event.localName;
+
+        if (localName == 'feGaussianBlur' || localName == 'feOffset' || localName == 'feMerge') {
+          final String result =
+              parserState.attribute('result') ?? 'implicit_result_${primitiveCount++}';
+          final String defaultInput = lastResult ?? 'SourceGraphic';
+          final String input = parserState.attribute('in') ?? defaultInput;
+
+          if (localName == 'feGaussianBlur') {
+            final String? rawStdDeviation = parserState.attribute('stdDeviation');
+            double? parsedX = 0.0;
+            double? parsedY = 0.0;
+            if (rawStdDeviation != null) {
+              final List<String> parts = rawStdDeviation
+                  .trim()
+                  .split(_stdDeviationDelimiter)
+                  .where((String s) => s.isNotEmpty)
+                  .toList();
+              if (parts.isNotEmpty) {
+                parsedX = parseDouble(parts.first, tryParse: true);
+                parsedY = parts.length > 1 ? parseDouble(parts[1], tryParse: true) : parsedX;
+              }
+            }
+            if (parsedX != null && parsedX >= 0 && parsedY != null && parsedY >= 0) {
+              primitives[result] = _FilterPrimitive(
+                type: 'blur',
+                input: input,
+                sigmaX: parsedX,
+                sigmaY: parsedY,
+              );
+              lastResult = result;
+            }
+          } else if (localName == 'feOffset') {
+            final String? rawDx = parserState.attribute('dx');
+            final String? rawDy = parserState.attribute('dy');
+            final double dx = rawDx != null ? (parseDouble(rawDx, tryParse: true) ?? 0.0) : 0.0;
+            final double dy = rawDy != null ? (parseDouble(rawDy, tryParse: true) ?? 0.0) : 0.0;
+
+            primitives[result] = _FilterPrimitive(type: 'offset', input: input, dx: dx, dy: dy);
+            lastResult = result;
+          } else if (localName == 'feMerge') {
+            if (event.isSelfClosing) {
+              primitives[result] = _FilterPrimitive(type: 'merge');
+              lastResult = result;
+            } else {
+              currentMergeResult = result;
+              currentMergeInputs = <String>[];
+            }
+          }
+        } else if (localName == 'feMergeNode') {
+          final String input = parserState.attribute('in') ?? lastResult ?? 'SourceGraphic';
+          currentMergeInputs?.add(input);
+        } else {
+          if (!event.isSelfClosing) {
+            parserState._discardSubtree();
+          }
+          assert(() {
+            parserState.unhandledElement(event);
+            return true;
+          }());
+          hasUnsupportedPrimitive = true;
+        }
+      }
+    }
+
+    if (hasUnsupportedPrimitive) {
+      return;
+    }
+
+    final visiting = <String>{};
+    List<SvgFilterLayer>? trace(String input) {
+      if (input == 'SourceGraphic') {
+        return const <SvgFilterLayer>[
+          SvgFilterLayer(isSourceAlpha: false, sigmaX: 0, sigmaY: 0, dx: 0, dy: 0),
+        ];
+      }
+      if (input == 'SourceAlpha') {
+        return const <SvgFilterLayer>[
+          SvgFilterLayer(isSourceAlpha: true, sigmaX: 0, sigmaY: 0, dx: 0, dy: 0),
+        ];
+      }
+      if (visiting.contains(input)) {
+        return null;
+      }
+      final _FilterPrimitive? primitive = primitives[input];
+      if (primitive == null) {
+        return null;
+      }
+      visiting.add(input);
+
+      if (primitive.type == 'merge') {
+        final mergedLayers = <SvgFilterLayer>[];
+        for (final String mergeInput in primitive.inputs) {
+          final List<SvgFilterLayer>? parentLayers = trace(mergeInput);
+          if (parentLayers == null) {
+            visiting.remove(input);
+            return null;
+          }
+          mergedLayers.addAll(parentLayers);
+        }
+        visiting.remove(input);
+        return mergedLayers;
+      }
+
+      final List<SvgFilterLayer>? parentLayers = trace(primitive.input);
+      visiting.remove(input);
+      if (parentLayers == null) {
+        return null;
+      }
+
+      final results = <SvgFilterLayer>[];
+      for (final SvgFilterLayer parentLayer in parentLayers) {
+        if (primitive.type == 'blur') {
+          results.add(
+            SvgFilterLayer(
+              isSourceAlpha: parentLayer.isSourceAlpha,
+              sigmaX: math.sqrt(
+                parentLayer.sigmaX * parentLayer.sigmaX + primitive.sigmaX * primitive.sigmaX,
+              ),
+              sigmaY: math.sqrt(
+                parentLayer.sigmaY * parentLayer.sigmaY + primitive.sigmaY * primitive.sigmaY,
+              ),
+              dx: parentLayer.dx,
+              dy: parentLayer.dy,
+            ),
+          );
+        } else {
+          assert(primitive.type == 'offset');
+          results.add(
+            SvgFilterLayer(
+              isSourceAlpha: parentLayer.isSourceAlpha,
+              sigmaX: parentLayer.sigmaX,
+              sigmaY: parentLayer.sigmaY,
+              dx: parentLayer.dx + primitive.dx,
+              dy: parentLayer.dy + primitive.dy,
+            ),
+          );
+        }
+      }
+      return results;
+    }
+
+    if (lastResult == null) {
+      return;
+    }
+
+    final List<SvgFilterLayer>? layers = trace(lastResult);
+    if (layers == null || layers.isEmpty) {
+      return;
+    }
+
+    if (layers.length == 1 && !layers.first.isSourceAlpha && !layers.first.hasEffect) {
+      return;
+    }
+
+    parserState._definitions.addFilter(id, SvgFilter(layers));
+    return;
+  }
+
   static void pattern(SvgParser parserState, bool warningsAsErrors) {
+    if (parserState._currentStartElement?.isSelfClosing ?? false) {
+      return;
+    }
     final SvgAttributes attributes = parserState._currentAttributes;
     final String rawWidth = parserState.attribute('width') ?? '';
     final String rawHeight = parserState.attribute('height') ?? '';
 
-    double? patternWidth = parsePatternUnitToDouble(
-      rawWidth,
-      'width',
-      viewBox: parserState._root,
-    );
+    double? patternWidth = parsePatternUnitToDouble(rawWidth, 'width', viewBox: parserState._root);
     double? patternHeight = parsePatternUnitToDouble(
       rawHeight,
       'height',
@@ -178,7 +369,7 @@ class _Elements {
     final String? rawY = attributes.raw['y'];
     final String id = parserState.buildUrlIri();
     parserState.patternIds.add(id);
-    final SvgAttributes newAttributes = SvgAttributes._(
+    final newAttributes = SvgAttributes._(
       raw: attributes.raw,
       id: attributes.id,
       href: attributes.href,
@@ -199,7 +390,7 @@ class _Elements {
       height: patternHeight,
     );
 
-    final ParentNode group = ParentNode(newAttributes);
+    final group = ParentNode(newAttributes);
     parserState.addGroup(parserState._currentStartElement!, group);
     return;
   }
@@ -211,20 +402,19 @@ class _Elements {
       return;
     }
 
-    final AffineMatrix transform = (parseTransform(
-              parserState.attribute('transform'),
-            ) ??
-            AffineMatrix.identity)
-        .translated(
+    final AffineMatrix transform =
+        (parseTransform(parserState.attribute('transform')) ?? AffineMatrix.identity).translated(
           parserState.parseDoubleWithUnits(
             parserState.attribute('x', def: '0'),
+            percentageRef: parserState.viewportWidth,
           )!,
           parserState.parseDoubleWithUnits(
             parserState.attribute('y', def: '0'),
+            percentageRef: parserState.viewportHeight,
           )!,
         );
 
-    final ParentNode group = ParentNode(
+    final group = ParentNode(
       // parserState._currentAttributes,
       SvgAttributes.empty,
       precalculatedTransform: transform,
@@ -255,18 +445,13 @@ class _Elements {
     return;
   }
 
-  static void parseStops(
-    SvgParser parserState,
-    List<Color> colors,
-    List<double> offsets,
-  ) {
+  static void parseStops(SvgParser parserState, List<Color> colors, List<double> offsets) {
     for (final XmlEvent event in parserState._readSubtree()) {
       if (event is XmlEndElementEvent) {
         continue;
       }
       if (event is XmlStartElementEvent) {
-        final String rawOpacity =
-            parserState.attribute('stop-opacity', def: '1')!;
+        final String rawOpacity = parserState.attribute('stop-opacity', def: '1')!;
         final Color stopColor =
             parserState.parseColor(
               parserState.attribute('stop-color'),
@@ -351,14 +536,8 @@ class _Elements {
       parseStops(parserState, colors, offsets);
     }
 
-    final Point fromPoint = Point(
-      parseDecimalOrPercentage(x1),
-      parseDecimalOrPercentage(y1),
-    );
-    final Point toPoint = Point(
-      parseDecimalOrPercentage(x2),
-      parseDecimalOrPercentage(y2),
-    );
+    final fromPoint = Point(parseDecimalOrPercentage(x1), parseDecimalOrPercentage(y1));
+    final toPoint = Point(parseDecimalOrPercentage(x2), parseDecimalOrPercentage(y2));
 
     parserState._definitions.addGradient(
       LinearGradient(
@@ -379,7 +558,7 @@ class _Elements {
 
   static void clipPath(SvgParser parserState, bool warningsAsErrors) {
     final String id = parserState.buildUrlIri();
-    final List<Node> pathNodes = <Node>[];
+    final pathNodes = <Node>[];
     for (final XmlEvent event in parserState._readSubtree()) {
       if (event is XmlEndElementEvent) {
         continue;
@@ -396,9 +575,7 @@ class _Elements {
             PathNode(
               Path(
                 commands: sourcePath.commands.toList(),
-                fillType:
-                    parserState._currentAttributes.clipRule ??
-                    PathFillType.nonZero,
+                fillType: parserState._currentAttributes.clipRule ?? PathFillType.nonZero,
               ),
               parserState._currentAttributes,
             ),
@@ -413,8 +590,7 @@ class _Elements {
             ),
           );
         } else {
-          final String errorMessage =
-              'Unsupported clipPath child ${event.name}';
+          final errorMessage = 'Unsupported clipPath child ${event.name}';
           if (warningsAsErrors) {
             throw UnsupportedError(errorMessage);
           }
@@ -432,7 +608,7 @@ class _Elements {
     }
 
     if (xlinkHref.startsWith('data:')) {
-      const Map<String, ImageFormat> supportedMimeTypes = <String, ImageFormat>{
+      const supportedMimeTypes = <String, ImageFormat>{
         'png': ImageFormat.png,
         'jpeg': ImageFormat.jpeg,
         'jpg': ImageFormat.jpeg,
@@ -442,18 +618,15 @@ class _Elements {
       };
       final int semiColonLocation = xlinkHref.indexOf(';') + 1;
       final int commaLocation = xlinkHref.indexOf(',', semiColonLocation) + 1;
-      final String mimeType =
-          xlinkHref
-              .substring(xlinkHref.indexOf('/') + 1, semiColonLocation - 1)
-              .replaceAll(_whitespacePattern, '')
-              .toLowerCase();
+      final String mimeType = xlinkHref
+          .substring(xlinkHref.indexOf('/') + 1, semiColonLocation - 1)
+          .replaceAll(_whitespacePattern, '')
+          .toLowerCase();
 
       final ImageFormat? format = supportedMimeTypes[mimeType];
       if (format == null) {
         if (warningsAsErrors) {
-          throw UnimplementedError(
-            'Image data format not supported: $mimeType',
-          );
+          throw UnimplementedError('Image data format not supported: $mimeType');
         } else {
           print('Warning: Unsupported image format $mimeType');
         }
@@ -463,11 +636,7 @@ class _Elements {
       final Uint8List data = base64.decode(
         xlinkHref.substring(commaLocation).replaceAll(_whitespacePattern, ''),
       );
-      final ImageNode image = ImageNode(
-        data,
-        format,
-        parserState._currentAttributes,
-      );
+      final image = ImageNode(data, format, parserState._currentAttributes);
       parserState.currentGroup!.addChild(
         image,
         clipResolver: parserState._definitions.getClipPath,
@@ -487,20 +656,29 @@ class _Elements {
 // ignore: avoid_classes_with_only_static_members
 class _Paths {
   static Path circle(SvgParser parserState) {
-    final double cx =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('cx', def: '0'),
-        )!;
-    final double cy =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('cy', def: '0'),
-        )!;
-    final double r =
-        parserState.parseDoubleWithUnits(parserState.attribute('r', def: '0'))!;
-    final Rect oval = Rect.fromCircle(cx, cy, r);
-    return PathBuilder(
-      parserState._currentAttributes.fillRule,
-    ).addOval(oval).toPath();
+    final double? vw = parserState.viewportWidth;
+    final double? vh = parserState.viewportHeight;
+    final double cx = parserState.parseDoubleWithUnits(
+      parserState.attribute('cx', def: '0'),
+      percentageRef: vw,
+    )!;
+    final double cy = parserState.parseDoubleWithUnits(
+      parserState.attribute('cy', def: '0'),
+      percentageRef: vh,
+    )!;
+    // For circle radius percentage, use the normalized diagonal per SVG spec:
+    // https://www.w3.org/TR/SVG2/coords.html#Units
+    // "For any other length value expressed as a percentage of the SVG viewport,
+    // the percentage must be calculated as a percentage of the normalized diagonal"
+    final double? diagRef = (vw != null && vh != null)
+        ? math.sqrt(vw * vw + vh * vh) / math.sqrt(2)
+        : null;
+    final double r = parserState.parseDoubleWithUnits(
+      parserState.attribute('r', def: '0'),
+      percentageRef: diagRef,
+    )!;
+    final oval = Rect.fromCircle(cx, cy, r);
+    return PathBuilder(parserState._currentAttributes.fillRule).addOval(oval).toPath();
   }
 
   static Path path(SvgParser parserState) {
@@ -509,26 +687,32 @@ class _Paths {
   }
 
   static Path rect(SvgParser parserState) {
-    final double x =
-        parserState.parseDoubleWithUnits(parserState.attribute('x', def: '0'))!;
-    final double y =
-        parserState.parseDoubleWithUnits(parserState.attribute('y', def: '0'))!;
-    final double w =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('width', def: '0'),
-        )!;
-    final double h =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('height', def: '0'),
-        )!;
+    final double? vw = parserState.viewportWidth;
+    final double? vh = parserState.viewportHeight;
+    final double x = parserState.parseDoubleWithUnits(
+      parserState.attribute('x', def: '0'),
+      percentageRef: vw,
+    )!;
+    final double y = parserState.parseDoubleWithUnits(
+      parserState.attribute('y', def: '0'),
+      percentageRef: vh,
+    )!;
+    final double w = parserState.parseDoubleWithUnits(
+      parserState.attribute('width', def: '0'),
+      percentageRef: vw,
+    )!;
+    final double h = parserState.parseDoubleWithUnits(
+      parserState.attribute('height', def: '0'),
+      percentageRef: vh,
+    )!;
     String? rxRaw = parserState.attribute('rx');
     String? ryRaw = parserState.attribute('ry');
     rxRaw ??= ryRaw;
     ryRaw ??= rxRaw;
 
     if (rxRaw != null && rxRaw != '') {
-      final double rx = parserState.parseDoubleWithUnits(rxRaw)!;
-      final double ry = parserState.parseDoubleWithUnits(ryRaw)!;
+      final double rx = parserState.parseDoubleWithUnits(rxRaw, percentageRef: vw)!;
+      final double ry = parserState.parseDoubleWithUnits(ryRaw, percentageRef: vh)!;
       return PathBuilder(
         parserState._currentAttributes.fillRule,
       ).addRRect(Rect.fromLTWH(x, y, w, h), rx, ry).toPath();
@@ -552,52 +736,54 @@ class _Paths {
     if (points == '') {
       return null;
     }
-    final String path = 'M$points${close ? 'z' : ''}';
+    final path = 'M$points${close ? 'z' : ''}';
 
     return parseSvgPathData(path, parserState._currentAttributes.fillRule);
   }
 
   static Path ellipse(SvgParser parserState) {
-    final double cx =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('cx', def: '0'),
-        )!;
-    final double cy =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('cy', def: '0'),
-        )!;
-    final double rx =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('rx', def: '0'),
-        )!;
-    final double ry =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('ry', def: '0'),
-        )!;
+    final double? vw = parserState.viewportWidth;
+    final double? vh = parserState.viewportHeight;
+    final double cx = parserState.parseDoubleWithUnits(
+      parserState.attribute('cx', def: '0'),
+      percentageRef: vw,
+    )!;
+    final double cy = parserState.parseDoubleWithUnits(
+      parserState.attribute('cy', def: '0'),
+      percentageRef: vh,
+    )!;
+    final double rx = parserState.parseDoubleWithUnits(
+      parserState.attribute('rx', def: '0'),
+      percentageRef: vw,
+    )!;
+    final double ry = parserState.parseDoubleWithUnits(
+      parserState.attribute('ry', def: '0'),
+      percentageRef: vh,
+    )!;
 
-    final Rect r = Rect.fromLTWH(cx - rx, cy - ry, rx * 2, ry * 2);
-    return PathBuilder(
-      parserState._currentAttributes.fillRule,
-    ).addOval(r).toPath();
+    final r = Rect.fromLTWH(cx - rx, cy - ry, rx * 2, ry * 2);
+    return PathBuilder(parserState._currentAttributes.fillRule).addOval(r).toPath();
   }
 
   static Path line(SvgParser parserState) {
-    final double x1 =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('x1', def: '0'),
-        )!;
-    final double x2 =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('x2', def: '0'),
-        )!;
-    final double y1 =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('y1', def: '0'),
-        )!;
-    final double y2 =
-        parserState.parseDoubleWithUnits(
-          parserState.attribute('y2', def: '0'),
-        )!;
+    final double? vw = parserState.viewportWidth;
+    final double? vh = parserState.viewportHeight;
+    final double x1 = parserState.parseDoubleWithUnits(
+      parserState.attribute('x1', def: '0'),
+      percentageRef: vw,
+    )!;
+    final double x2 = parserState.parseDoubleWithUnits(
+      parserState.attribute('x2', def: '0'),
+      percentageRef: vw,
+    )!;
+    final double y1 = parserState.parseDoubleWithUnits(
+      parserState.attribute('y1', def: '0'),
+      percentageRef: vh,
+    )!;
+    final double y2 = parserState.parseDoubleWithUnits(
+      parserState.attribute('y2', def: '0'),
+      percentageRef: vh,
+    )!;
 
     return PathBuilder(
       parserState._currentAttributes.fillRule,
@@ -615,26 +801,15 @@ class _SvgGroupTuple {
 /// Parse an SVG to the initial Node tree.
 @visibleForTesting
 Node parseToNodeTree(String source) {
-  return SvgParser(
-    source,
-    const SvgTheme(),
-    null,
-    true,
-    null,
-  )._parseToNodeTree();
+  return SvgParser(source, const SvgTheme(), null, true, null)._parseToNodeTree();
 }
 
 /// Reads an SVG XML string and via the [parse] method creates a set of
 /// [VectorInstructions].
 class SvgParser {
   /// Creates a new [SvgParser].
-  SvgParser(
-    String xml,
-    this.theme,
-    this._key,
-    this._warningsAsErrors,
-    this._colorMapper,
-  ) : _eventIterator = parseEvents(xml).iterator;
+  SvgParser(String xml, this.theme, this._key, this._warningsAsErrors, this._colorMapper)
+    : _eventIterator = parseEvents(xml).iterator;
 
   /// The theme used when parsing SVG elements.
   final SvgTheme theme;
@@ -690,11 +865,9 @@ class SvgParser {
     final int subtreeStartDepth = depth;
     while (_eventIterator.moveNext()) {
       final XmlEvent event = _eventIterator.current;
-      bool isSelfClosing = false;
+      var isSelfClosing = false;
       if (event is XmlStartElementEvent) {
-        final Map<String, String> attributeMap = _createAttributeMap(
-          event.attributes,
-        );
+        final Map<String, String> attributeMap = _createAttributeMap(event.attributes);
         if (!_isVisible(attributeMap)) {
           if (!event.isSelfClosing) {
             depth += 1;
@@ -730,23 +903,29 @@ class SvgParser {
     assert(_inTextOrTSpan);
 
     assert(_whitespacePattern.pattern == r'\s');
-    final bool textHasNonWhitespace = text.trim() != '';
+    final textHasNonWhitespace = text.trim() != '';
 
     // Not from the spec, but seems like how Chrome behaves.
-    // - If `x` is specified, don't prepend whitespace.
-    // - If the last element was a tspan and we're dealing with some
-    //   non-whitespace data, prepend a space.
-    // - If the last text wasn't whitespace and ended with whitespace, prepend
-    //   a space.
+    // - If `x` is specified on the current element, don't prepend whitespace.
+    // - Otherwise prepend a space if either:
+    //     * the previous text emission ended on a space character, or
+    //     * we are following a `</tspan>` and the source actually contains
+    //       whitespace at the boundary (either as a leading-whitespace prefix
+    //       on this text or as an earlier whitespace-only text event that
+    //       was trimmed).
+    //   The "tspan" gate is what prevents `<tspan>A</tspan><tspan>B</tspan>`
+    //   from rendering as "A B" — without it the parser would always inject
+    //   a space between adjacent tspans even when no whitespace exists in
+    //   the source.
+    final bool textHasLeadingWhitespace =
+        text.isNotEmpty && _whitespacePattern.matchAsPrefix(text) != null;
+    final followsTspan = _lastEndElementEvent?.localName == 'tspan';
     final bool prependSpace =
         _currentAttributes.x == null &&
-            (_lastEndElementEvent?.localName == 'tspan' &&
-                textHasNonWhitespace) ||
-        _lastTextEndedWithSpace;
+        (_lastTextEndedWithSpace || (followsTspan && textHasLeadingWhitespace));
 
     _lastTextEndedWithSpace =
-        textHasNonWhitespace &&
-        text.startsWith(_whitespacePattern, text.length - 1);
+        textHasNonWhitespace && text.startsWith(_whitespacePattern, text.length - 1);
 
     // From the spec:
     //   First, it will remove all newline characters.
@@ -760,6 +939,12 @@ class SvgParser {
         .replaceAll(_contiguousSpaceMatcher, ' ');
 
     if (text.isEmpty) {
+      // A pure-whitespace text event sitting between two sibling tspans
+      // still needs to flag that whitespace existed, so the next
+      // non-empty text can prepend a space.
+      if (textHasLeadingWhitespace && followsTspan) {
+        _lastTextEndedWithSpace = true;
+      }
       return;
     }
 
@@ -775,8 +960,7 @@ class SvgParser {
 
   bool get _inTextOrTSpan =>
       _parentDrawables.isNotEmpty &&
-      (_parentDrawables.last.name == 'text' ||
-          _parentDrawables.last.name == 'tspan');
+      (_parentDrawables.last.name == 'text' || _parentDrawables.last.name == 'tspan');
 
   void _parseTree() {
     for (final XmlEvent event in _readSubtree()) {
@@ -817,11 +1001,11 @@ class SvgParser {
     _parseTree();
 
     /// Resolve the tree
-    final ResolvingVisitor resolvingVisitor = ResolvingVisitor();
-    final Tessellator tessellator = Tessellator();
-    final MaskingOptimizer maskingOptimizer = MaskingOptimizer();
-    final ClippingOptimizer clippingOptimizer = ClippingOptimizer();
-    final OverdrawOptimizer overdrawOptimizer = OverdrawOptimizer();
+    final resolvingVisitor = ResolvingVisitor(_definitions.getFilter);
+    final tessellator = Tessellator();
+    final maskingOptimizer = MaskingOptimizer();
+    final clippingOptimizer = ClippingOptimizer();
+    final overdrawOptimizer = OverdrawOptimizer();
 
     Node newRoot = _root!.accept(resolvingVisitor, AffineMatrix.identity);
 
@@ -856,7 +1040,7 @@ class SvgParser {
     }
 
     /// Convert to vector instructions
-    final CommandBuilderVisitor commandVisitor = CommandBuilderVisitor();
+    final commandVisitor = CommandBuilderVisitor();
     newRoot.accept(commandVisitor, null);
 
     return commandVisitor.toInstructions();
@@ -868,8 +1052,7 @@ class SvgParser {
   }
 
   /// Gets the attribute for the current position of the parser.
-  String? attribute(String name, {String? def}) =>
-      _currentAttributes.raw[name] ?? def;
+  String? attribute(String name, {String? def}) => _currentAttributes.raw[name] ?? def;
 
   /// The current group, if any, in the [Drawable] heirarchy.
   ParentNode? get currentGroup {
@@ -911,7 +1094,7 @@ class SvgParser {
     if (path == null) {
       return false;
     }
-    final PathNode drawable = PathNode(path, _currentAttributes);
+    final drawable = PathNode(path, _currentAttributes);
     checkForIri(drawable);
 
     parent.addChild(
@@ -932,16 +1115,16 @@ class SvgParser {
     if (event.name == 'defs') {
       if (!event.isSelfClosing) {
         addGroup(event, ParentNode(_currentAttributes));
-        return true;
       }
+      // An empty, self-closing <defs/> defines nothing.
+      return true;
     }
     return addShape(event);
   }
 
   /// Handles the end of an XML element.
   void endElement(XmlEndElementEvent event) {
-    while (event.name == _parentDrawables.last.name &&
-        _parentDrawables.last.drawable is ClipNode) {
+    while (event.name == _parentDrawables.last.name && _parentDrawables.last.drawable is ClipNode) {
       _parentDrawables.removeLast();
     }
     if (event.name == _parentDrawables.last.name) {
@@ -959,8 +1142,7 @@ class SvgParser {
   /// Will only print an error once for unhandled/unexpected elements, except for
   /// `<style/>`, `<title/>`, and `<desc/>` elements.
   void unhandledElement(XmlStartElementEvent event) {
-    final String errorMessage =
-        'unhandled element <${event.name}/>; Picture key: $_key';
+    final errorMessage = 'unhandled element <${event.name}/>; Picture key: $_key';
     if (_warningsAsErrors) {
       // Throw error instead of log warning.
       throw UnimplementedError(errorMessage);
@@ -982,17 +1164,28 @@ class SvgParser {
   /// relative to the provided [xHeight]:
   /// 1 ex = 1 * `xHeight`.
   ///
+  /// Passing a `%` value will calculate the result
+  /// relative to the provided [percentageRef]:
+  /// 50% with percentageRef=100 = 50.
+  ///
   /// The `rawDouble` might include a unit which is
   /// stripped off when parsed to a `double`.
   ///
   /// Passing `null` will return `null`.
-  double? parseDoubleWithUnits(String? rawDouble, {bool tryParse = false}) {
+  double? parseDoubleWithUnits(String? rawDouble, {bool tryParse = false, double? percentageRef}) {
     return numbers.parseDoubleWithUnits(
       rawDouble,
       tryParse: tryParse,
       theme: theme,
+      percentageRef: percentageRef,
     );
   }
+
+  /// Returns the viewport width, or null if not yet parsed.
+  double? get viewportWidth => _root?.width;
+
+  /// Returns the viewport height, or null if not yet parsed.
+  double? get viewportHeight => _root?.height;
 
   static final Map<String, double> _kTextSizeMap = <String, double>{
     'xx-small': 10,
@@ -1093,12 +1286,26 @@ class SvgParser {
     }
   }
 
+  /// Parses a `mask-type` attribute value into a [MaskType].
+  MaskType? parseMaskType(String? maskType) {
+    if (maskType == null) {
+      return null;
+    }
+    switch (maskType.trim().toLowerCase()) {
+      case 'alpha':
+        return MaskType.alpha;
+      case 'luminance':
+        return MaskType.luminance;
+    }
+    return null;
+  }
+
   double _parseRawWidthHeight(String raw) {
     if (raw == '100%' || raw == '') {
       return double.infinity;
     }
     assert(() {
-      final RegExp notDigits = RegExp(r'[^\d\.]');
+      final notDigits = RegExp(r'[^\d\.]');
       if (!raw.endsWith('px') &&
           !raw.endsWith('em') &&
           !raw.endsWith('ex') &&
@@ -1150,11 +1357,7 @@ class SvgParser {
     final double translateX = -parseDouble(parts[0])!;
     final double translateY = -parseDouble(parts[1])!;
 
-    return _Viewport(
-      width,
-      height,
-      AffineMatrix.identity.translated(translateX, translateY),
-    );
+    return _Viewport(width, height, AffineMatrix.identity.translated(translateX, translateY));
   }
 
   /// Builds an IRI in the form of `'url(#id)'`.
@@ -1223,9 +1426,9 @@ class SvgParser {
     }
 
     final List<String> parts = rawDashArray.split(RegExp(r'[ ,]+'));
-    final List<double> doubles = <double>[];
-    bool atLeastOneNonZeroDash = false;
-    for (final String part in parts) {
+    final doubles = <double>[];
+    var atLeastOneNonZeroDash = false;
+    for (final part in parts) {
       final double dashOffset = parseDoubleWithUnits(part)!;
       if (dashOffset != 0) {
         atLeastOneNonZeroDash = true;
@@ -1301,6 +1504,10 @@ class SvgParser {
   }
 
   /// Parse the raw font weight string.
+  ///
+  /// An unrecognized value is ignored with a warning so that inheritance can
+  /// determine the effective weight, or throws a [StateError] when warnings are
+  /// treated as errors.
   FontWeight? parseFontWeight(String? fontWeight) {
     if (fontWeight == null) {
       return null;
@@ -1331,7 +1538,12 @@ class SvgParser {
         return FontWeight.w900;
     }
 
-    throw StateError('Invalid "font-weight": $fontWeight');
+    final errorMessage = 'Invalid "font-weight": $fontWeight';
+    if (_warningsAsErrors) {
+      throw StateError(errorMessage);
+    }
+    print('Warning: $errorMessage. Ignoring invalid value.');
+    return null;
   }
 
   /// Converts a SVG Color String (either a # prefixed color string or a named color) to a [Color].
@@ -1347,12 +1559,7 @@ class SvgParser {
     }
     // Do not use _currentAttributes, since they may not be up to date when this
     // is called.
-    return _colorMapper.substitute(
-      id,
-      _currentStartElement!.localName,
-      attributeName,
-      parsed,
-    );
+    return _colorMapper.substitute(id, _currentStartElement!.localName, attributeName, parsed);
   }
 
   Color? _parseColor(String? colorString, {Color? currentColor}) {
@@ -1379,122 +1586,23 @@ class SvgParser {
 
       if (colorString.length == 7 || colorString.length == 9) {
         final int color = int.parse(colorString.substring(1, 7), radix: 16);
-        final int alpha =
-            colorString.length == 9
-                ? int.parse(colorString.substring(7, 9), radix: 16)
-                : 255;
+        final int alpha = colorString.length == 9
+            ? int.parse(colorString.substring(7, 9), radix: 16)
+            : 255;
         return Color(color | alpha << 24);
       }
     }
 
-    // handle rgba() colors e.g. rgba(255, 255, 255, 1.0)
-    if (colorString.toLowerCase().startsWith('rgba')) {
-      final List<String> rawColorElements =
-          colorString
-              .substring(colorString.indexOf('(') + 1, colorString.indexOf(')'))
-              .split(',')
-              .map((String rawColor) => rawColor.trim())
-              .toList();
-
-      final double opacity = parseDouble(rawColorElements.removeLast())!;
-
-      final List<int> rgb =
-          rawColorElements
-              .map((String rawColor) => int.parse(rawColor))
-              .toList();
-
-      return Color.fromRGBO(rgb[0], rgb[1], rgb[2], opacity);
-    }
-
-    // Conversion code from: https://github.com/MichaelFenwick/Color, thanks :)
-    if (colorString.toLowerCase().startsWith('hsl')) {
-      final List<int> values =
-          colorString
-              .substring(colorString.indexOf('(') + 1, colorString.indexOf(')'))
-              .split(',')
-              .map((String rawColor) {
-                rawColor = rawColor.trim();
-
-                if (rawColor.endsWith('%')) {
-                  rawColor = rawColor.substring(0, rawColor.length - 1);
-                }
-
-                if (rawColor.contains('.')) {
-                  return (parseDouble(rawColor)! * 2.55).round();
-                }
-
-                return int.parse(rawColor);
-              })
-              .toList();
-      final double hue = values[0] / 360 % 1;
-      final double saturation = values[1] / 100;
-      final double luminance = values[2] / 100;
-      final int alpha = values.length > 3 ? values[3] : 255;
-      List<double> rgb = <double>[0, 0, 0];
-
-      if (hue < 1 / 6) {
-        rgb[0] = 1;
-        rgb[1] = hue * 6;
-      } else if (hue < 2 / 6) {
-        rgb[0] = 2 - hue * 6;
-        rgb[1] = 1;
-      } else if (hue < 3 / 6) {
-        rgb[1] = 1;
-        rgb[2] = hue * 6 - 2;
-      } else if (hue < 4 / 6) {
-        rgb[1] = 4 - hue * 6;
-        rgb[2] = 1;
-      } else if (hue < 5 / 6) {
-        rgb[0] = hue * 6 - 4;
-        rgb[2] = 1;
-      } else {
-        rgb[0] = 1;
-        rgb[2] = 6 - hue * 6;
-      }
-
-      rgb =
-          rgb
-              .map((double val) => val + (1 - saturation) * (0.5 - val))
-              .toList();
-
-      if (luminance < 0.5) {
-        rgb = rgb.map((double val) => luminance * 2 * val).toList();
-      } else {
-        rgb =
-            rgb
-                .map((double val) => luminance * 2 * (1 - val) + 2 * val - 1)
-                .toList();
-      }
-
-      rgb = rgb.map((double val) => val * 255).toList();
-
-      return Color.fromARGB(
-        alpha,
-        rgb[0].round(),
-        rgb[1].round(),
-        rgb[2].round(),
-      );
-    }
-
-    // handle rgb() colors e.g. rgb(255, 255, 255)
+    // handle rgba() colors e.g. rgb(255, 255, 255) and rgba(255, 255, 255, 1.0)
+    // https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/color_value/rgb
     if (colorString.toLowerCase().startsWith('rgb')) {
-      final List<int> rgb =
-          colorString
-              .substring(colorString.indexOf('(') + 1, colorString.indexOf(')'))
-              .split(',')
-              .map((String rawColor) {
-                rawColor = rawColor.trim();
-                if (rawColor.endsWith('%')) {
-                  rawColor = rawColor.substring(0, rawColor.length - 1);
-                  return (parseDouble(rawColor)! * 2.55).round();
-                }
-                return int.parse(rawColor);
-              })
-              .toList();
+      return parseRgbFunction(colorString);
+    }
 
-      // rgba() isn't really in the spec, but Firefox supported it at one point so why not.
-      final int a = rgb.length > 3 ? rgb[3] : 255;
-      return Color.fromARGB(a, rgb[0], rgb[1], rgb[2]);
+    // handle hsla() colors e.g. hsl(270, 100%, 76%) and hsla(270, 100%, 76%, 1.0)
+    // https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/color_value/hsl
+    if (colorString.toLowerCase().startsWith('hsl')) {
+      return parseHslFunction(colorString);
     }
 
     // handle named colors ('red', 'green', etc.).
@@ -1511,9 +1619,9 @@ class SvgParser {
   }
 
   Map<String, String> _createAttributeMap(List<XmlEventAttribute> attributes) {
-    final Map<String, String> attributeMap = <String, String>{};
+    final attributeMap = <String, String>{};
 
-    for (final XmlEventAttribute attribute in attributes) {
+    for (final attribute in attributes) {
       final String value = attribute.value.trim();
       if (attribute.localName == 'style') {
         for (final String style in value.split(';')) {
@@ -1588,15 +1696,12 @@ class SvgParser {
       strokeColor = parseColor(rawStroke, attributeName: 'stroke', id: id);
     }
 
-    final Color? color = strokeColor;
+    final color = strokeColor;
 
     return SvgStrokeAttributes._(
       _definitions,
       shaderId: shaderId,
-      color:
-          rawStroke == 'none'
-              ? const ColorOrNone.none()
-              : ColorOrNone.color(color),
+      color: rawStroke == 'none' ? const ColorOrNone.none() : ColorOrNone.color(color),
       cap: _parseCap(rawStrokeCap, null),
       join: _parseJoin(rawLineJoin, null),
       miterLimit: parseDouble(rawMiterLimit),
@@ -1651,36 +1756,41 @@ class SvgParser {
 
     return SvgFillAttributes._(
       _definitions,
-      color:
-          rawFill == 'none'
-              ? const ColorOrNone.none()
-              : ColorOrNone.color(fillColor),
+      color: rawFill == 'none' ? const ColorOrNone.none() : ColorOrNone.color(fillColor),
       opacity: opacity,
     );
   }
 
   bool _isVisible(Map<String, String> attributeMap) {
-    return attributeMap['display'] != 'none' &&
-        attributeMap['visibility'] != 'hidden';
+    return attributeMap['display'] != 'none' && attributeMap['visibility'] != 'hidden';
   }
 
-  SvgAttributes _createSvgAttributes(
-    Map<String, String> attributeMap, {
-    Color? currentColor,
-  }) {
+  static final RegExp _listSeparator = RegExp(r'[\s,]');
+
+  // Text and tspan can list one coordinate per character, which isn't
+  // supported. Fail with a clear message instead of a FormatException.
+  String? _singleCoordinate(String name, String? raw) {
+    if (raw == null) {
+      return null;
+    }
+    final String trimmed = raw.trim();
+    if (trimmed.contains(_listSeparator)) {
+      throw UnimplementedError('A list of values for "$name" is not supported: "$trimmed"');
+    }
+    return trimmed;
+  }
+
+  SvgAttributes _createSvgAttributes(Map<String, String> attributeMap, {Color? currentColor}) {
     final String? id = attributeMap['id'];
-    final double? opacity = parseDouble(
-      attributeMap['opacity'],
-    )?.clamp(0.0, 1.0);
+    final double? opacity = parseDouble(attributeMap['opacity'])?.clamp(0.0, 1.0);
     final Color? color =
-        parseColor(attributeMap['color'], attributeName: 'color', id: id) ??
-        currentColor;
+        parseColor(attributeMap['color'], attributeName: 'color', id: id) ?? currentColor;
 
-    final String? rawX = attributeMap['x'];
-    final String? rawY = attributeMap['y'];
+    final String? rawX = _singleCoordinate('x', attributeMap['x']);
+    final String? rawY = _singleCoordinate('y', attributeMap['y']);
 
-    final String? rawDx = attributeMap['dx'];
-    final String? rawDy = attributeMap['dy'];
+    final String? rawDx = _singleCoordinate('dx', attributeMap['dx']);
+    final String? rawDy = _singleCoordinate('dy', attributeMap['dy']);
 
     return SvgAttributes._(
       raw: attributeMap,
@@ -1690,31 +1800,30 @@ class SvgParser {
       dx: DoubleOrPercentage.fromString(rawDx),
       dy: DoubleOrPercentage.fromString(rawDy),
       href: attributeMap['href'],
-      color:
-          attributeMap['color']?.toLowerCase() == 'none'
-              ? const ColorOrNone.none()
-              : ColorOrNone.color(color),
+      color: attributeMap['color']?.toLowerCase() == 'none'
+          ? const ColorOrNone.none()
+          : ColorOrNone.color(color),
       stroke: _parseStrokeAttributes(attributeMap, opacity, color, id),
       fill: _parseFillAttributes(attributeMap, opacity, color, id),
       fillRule: parseRawFillRule(attributeMap['fill-rule']),
       clipRule: parseRawFillRule(attributeMap['clip-rule']),
       clipPathId: attributeMap['clip-path'],
       blendMode: _blendModes[attributeMap['mix-blend-mode']],
-      transform:
-          parseTransform(attributeMap['transform']) ?? AffineMatrix.identity,
+      transform: parseTransform(attributeMap['transform']) ?? AffineMatrix.identity,
       fontFamily: attributeMap['font-family'],
       fontWeight: parseFontWeight(attributeMap['font-weight']),
       fontSize: parseFontSize(attributeMap['font-size']),
       textDecoration: parseTextDecoration(attributeMap['text-decoration']),
-      textDecorationStyle: parseTextDecorationStyle(
-        attributeMap['text-decoration-style'],
-      ),
+      textDecorationStyle: parseTextDecorationStyle(attributeMap['text-decoration-style']),
       textDecorationColor: parseColor(
         attributeMap['text-decoration-color'],
         attributeName: 'text-decoration-color',
         id: id,
       ),
       textAnchorMultiplier: parseTextAnchor(attributeMap['text-anchor']),
+      maskType: parseMaskType(attributeMap['mask-type']),
+      opacity: opacity,
+      filterId: attributeMap['filter'],
     );
   }
 }
@@ -1727,6 +1836,8 @@ class _Resolver {
   final Map<String, AttributedNode> _drawables = <String, AttributedNode>{};
   final Map<String, Gradient> _shaders = <String, Gradient>{};
   final Map<String, List<Node>> _clips = <String, List<Node>>{};
+  final Map<String, SvgFilter> _filters = <String, SvgFilter>{};
+  int _deferredExpansionCount = 0;
 
   bool _sealed = false;
 
@@ -1741,6 +1852,18 @@ class _Resolver {
     return _drawables[ref];
   }
 
+  /// Add the filter defined by [ref] to the resolver.
+  void addFilter(String ref, SvgFilter filter) {
+    assert(!_sealed);
+    _filters[ref] = filter;
+  }
+
+  /// Retrieve the filter defined by [ref], or `null` if it is undefined.
+  SvgFilter? getFilter(String ref) {
+    assert(_sealed);
+    return _filters[ref];
+  }
+
   /// Retrieve the clip defined by [ref], or `null` if it is undefined.
   List<Path> getClipPath(String ref) {
     assert(_sealed);
@@ -1749,11 +1872,12 @@ class _Resolver {
       return <Path>[];
     }
 
-    final List<PathBuilder> pathBuilders = <PathBuilder>[];
+    final pathBuilders = <PathBuilder>[];
     PathBuilder? currentPath;
+    final activeDeferred = <String>{};
     void extractPathsFromNode(Node? target) {
       if (target is PathNode) {
-        final PathBuilder nextPath = PathBuilder.fromPath(target.path);
+        final nextPath = PathBuilder.fromPath(target.path);
         nextPath.fillType = target.attributes.clipRule ?? PathFillType.nonZero;
         if (currentPath != null && nextPath.fillType != currentPath!.fillType) {
           currentPath = nextPath;
@@ -1765,7 +1889,19 @@ class _Resolver {
           currentPath!.addPath(nextPath.toPath(reset: false));
         }
       } else if (target is DeferredNode) {
-        extractPathsFromNode(target.resolver(target.refId));
+        _deferredExpansionCount++;
+        if (_deferredExpansionCount > kMaxReferenceExpansions) {
+          throw StateError(kMaxReferenceExpansionsErrorMessage);
+        }
+        if (!activeDeferred.add(target.refId)) {
+          // Recursive loop detected.
+          return;
+        }
+        try {
+          extractPathsFromNode(target.resolver(target.refId));
+        } finally {
+          activeDeferred.remove(target.refId);
+        }
       } else if (target is ParentNode) {
         target.visitChildren(extractPathsFromNode);
       }
@@ -1773,9 +1909,7 @@ class _Resolver {
 
     nodes.forEach(extractPathsFromNode);
 
-    return pathBuilders
-        .map((PathBuilder builder) => builder.toPath())
-        .toList(growable: false);
+    return pathBuilders.map((PathBuilder builder) => builder.toPath()).toList(growable: false);
   }
 
   /// Get the pattern id if one exists.
@@ -1789,8 +1923,7 @@ class _Resolver {
 
     if (parserState.attribute('stroke') != null) {
       final String? stroke = parserState.attribute('stroke');
-      if (stroke!.startsWith('url') &&
-          parserState.patternIds.contains(stroke)) {
+      if (stroke!.startsWith('url') && parserState.patternIds.contains(stroke)) {
         return stroke;
       }
     }
@@ -1803,8 +1936,7 @@ class _Resolver {
     return _shaders[ref] as T?;
   }
 
-  final Map<String, List<Gradient>> _deferredShaders =
-      <String, List<Gradient>>{};
+  final Map<String, List<Gradient>> _deferredShaders = <String, List<Gradient>>{};
 
   /// Add a deferred [gradient] to the resolver, identified by [href].
   void addDeferredGradient(String ref, Gradient gradient) {
@@ -1831,8 +1963,7 @@ class _Resolver {
         addDeferredGradient(href, gradient);
       }
     } else {
-      for (final Gradient deferred
-          in _deferredShaders.remove(gradient.id) ?? <Gradient>[]) {
+      for (final Gradient deferred in _deferredShaders.remove(gradient.id) ?? <Gradient>[]) {
         _shaders[deferred.id] = deferred.applyProperties(gradient);
       }
     }
@@ -1887,6 +2018,9 @@ class SvgAttributes {
     this.dy,
     this.width,
     this.height,
+    this.maskType,
+    this.opacity,
+    this.filterId,
   });
 
   /// For use in tests to construct arbitrary attributes.
@@ -1916,6 +2050,9 @@ class SvgAttributes {
     this.dy,
     this.width,
     this.height,
+    this.maskType,
+    this.opacity,
+    this.filterId,
   });
 
   /// The empty set of properties.
@@ -2071,6 +2208,15 @@ class SvgAttributes {
   /// The relative y translation.
   final DoubleOrPercentage? dy;
 
+  /// The `mask-type` attribute.
+  final MaskType? maskType;
+
+  /// The element or group-level `opacity` attribute, clamped to 0.0..1.0.
+  final double? opacity;
+
+  /// The raw identifier for the filter to apply.
+  final String? filterId;
+
   /// A copy of these attributes after absorbing a saveLayer.
   ///
   /// Specifically, this will null out `blendMode` and any opacity related
@@ -2101,6 +2247,7 @@ class SvgAttributes {
       y: y,
       width: width,
       height: height,
+      maskType: maskType,
     );
   }
 
@@ -2113,8 +2260,9 @@ class SvgAttributes {
     bool includePosition = false,
     AffineMatrix? transformOverride,
     String? hrefOverride,
+    String? filterIdOverride,
   }) {
-    final Map<String, String> newRaw = <String, String>{
+    final newRaw = <String, String>{
       ...Map<String, String>.fromEntries(parent.heritable),
       if (includePosition && parent.raw.containsKey('x')) 'x': parent.raw['x']!,
       if (includePosition && parent.raw.containsKey('y')) 'y': parent.raw['y']!,
@@ -2146,15 +2294,30 @@ class SvgAttributes {
       y: y,
       dx: dx,
       dy: dy,
+      maskType: maskType ?? parent.maskType,
+      opacity: opacity,
+      filterId: filterIdOverride ?? filterId,
     );
   }
 }
 
-/// A value that represents either an absolute pixel coordinate or a percentage
-/// of a bounding dimension.
+/// The unit of a [DoubleOrPercentage].
+enum _DoubleOrPercentageUnit {
+  /// An absolute pixel coordinate.
+  pixels,
+
+  /// A fraction of a bounding dimension.
+  percentage,
+
+  /// A multiple of the font size.
+  em,
+}
+
+/// A value that represents either an absolute pixel coordinate, a percentage
+/// of a bounding dimension, or a multiple of the font size (`em`).
 @immutable
 class DoubleOrPercentage {
-  const DoubleOrPercentage._(this._value, this._isPercentage);
+  const DoubleOrPercentage._(this._value, this._unit);
 
   /// Constructs a [DoubleOrPercentage] from a raw SVG attribute string.
   static DoubleOrPercentage? fromString(String? raw) {
@@ -2163,33 +2326,36 @@ class DoubleOrPercentage {
     }
 
     if (isPercentage(raw)) {
-      return DoubleOrPercentage._(parsePercentage(raw), true);
+      return DoubleOrPercentage._(parsePercentage(raw), _DoubleOrPercentageUnit.percentage);
     }
-    return DoubleOrPercentage._(parseDouble(raw)!, false);
+    if (isEm(raw)) {
+      return DoubleOrPercentage._(parseEm(raw), _DoubleOrPercentageUnit.em);
+    }
+    return DoubleOrPercentage._(parseDouble(raw)!, _DoubleOrPercentageUnit.pixels);
   }
 
   final double _value;
-  final bool _isPercentage;
+  final _DoubleOrPercentageUnit _unit;
 
   /// Calculates the result of applying this dimension within [bound].
   ///
-  /// If this is a percentage, it will return a percentage of bound. Otherwise,
-  /// it returns the value of this.
-  double calculate(double bound) {
-    if (_isPercentage) {
-      return _value * bound;
-    }
-    return _value;
+  /// If this is a percentage, it will return a percentage of bound. If this is
+  /// an `em` value, it will return a multiple of [fontSize]. Otherwise, it
+  /// returns the value of this.
+  double calculate(double bound, {double fontSize = kDefaultFontSize}) {
+    return switch (_unit) {
+      _DoubleOrPercentageUnit.pixels => _value,
+      _DoubleOrPercentageUnit.percentage => _value * bound,
+      _DoubleOrPercentageUnit.em => _value * fontSize,
+    };
   }
 
   @override
-  int get hashCode => Object.hash(_value, _isPercentage);
+  int get hashCode => Object.hash(_value, _unit);
 
   @override
   bool operator ==(Object other) {
-    return other is DoubleOrPercentage &&
-        other._isPercentage == _isPercentage &&
-        other._value == _value;
+    return other is DoubleOrPercentage && other._unit == _unit && other._value == _value;
   }
 }
 
@@ -2285,8 +2451,7 @@ class SvgStrokeAttributes {
   Stroke? toStroke(Rect shaderBounds, AffineMatrix transform) {
     // A zero width stroke is a hairline in Flutter, but a nop in SVG.
     if (color.isNone ||
-        (color.color == null && hasPattern == null && shaderId == null ||
-            width == 0)) {
+        (color.color == null && hasPattern == null && shaderId == null || width == 0)) {
       return null;
     }
 
@@ -2300,9 +2465,7 @@ class SvgStrokeAttributes {
 
     Gradient? shader;
     if (shaderId != null) {
-      shader = _definitions
-          .getGradient<Gradient>(shaderId!)
-          ?.applyBounds(shaderBounds, transform);
+      shader = _definitions.getGradient<Gradient>(shaderId!)?.applyBounds(shaderBounds, transform);
       if (shader == null) {
         return null;
       }
@@ -2373,17 +2536,12 @@ class SvgFillAttributes {
   /// bounds for shaders.
   ///
   /// Returns null if this is [none].
-  Fill? toFill(
-    Rect shaderBounds,
-    AffineMatrix transform, {
-    Color? defaultColor,
-  }) {
+  Fill? toFill(Rect shaderBounds, AffineMatrix transform, {Color? defaultColor}) {
     if (color.isNone) {
       return null;
     }
     final Color? resolvedColor =
-        color.color?.withOpacity(opacity ?? 1.0) ??
-        defaultColor?.withOpacity(opacity ?? 1.0);
+        color.color?.withOpacity(opacity ?? 1.0) ?? defaultColor?.withOpacity(opacity ?? 1.0);
     if (resolvedColor == null) {
       return null;
     }
@@ -2396,9 +2554,7 @@ class SvgFillAttributes {
     }
     Gradient? shader;
     if (shaderId != null) {
-      shader = _definitions
-          .getGradient<Gradient>(shaderId!)
-          ?.applyBounds(shaderBounds, transform);
+      shader = _definitions.getGradient<Gradient>(shaderId!)?.applyBounds(shaderBounds, transform);
       if (shader == null) {
         return null;
       }
@@ -2455,4 +2611,23 @@ class ColorOrNone {
 
   @override
   String toString() => isNone ? '"none"' : (color?.toString() ?? 'null');
+}
+
+class _FilterPrimitive {
+  _FilterPrimitive({
+    required this.type,
+    this.input = '',
+    this.inputs = const <String>[],
+    this.sigmaX = 0.0,
+    this.sigmaY = 0.0,
+    this.dx = 0.0,
+    this.dy = 0.0,
+  });
+  final String type;
+  final String input;
+  final List<String> inputs;
+  final double sigmaX;
+  final double sigmaY;
+  final double dx;
+  final double dy;
 }

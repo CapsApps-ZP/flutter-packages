@@ -1,3 +1,48 @@
+## 2.2.0
+
+* Removes `package:intl` dependency. The deprecated, unused `iOSCancelButton`
+  and `macOSCancelButton` getters now return unlocalized English strings.
+  Default system dialog buttons remain localized by iOS and macOS; pass
+  `IOSAuthMessages` or `MacOSAuthMessages` to customize or hide the fallback
+  button title (see
+  [Dialog customization](https://pub.dev/packages/local_auth#dialog-customization)).
+* Exports `MacOSAuthMessages` from `package:local_auth_darwin/local_auth_darwin.dart`.
+
+## 2.1.0
+
+* Deprecates unused `cancelButton` fields in `IOSAuthMessages` and
+  `MacOSAuthMessages`, as well as `iOSCancelButton` and `macOSCancelButton`.
+* Updates minimum supported SDK version to Flutter 3.44/Dart 3.12.
+
+## 2.0.5
+
+* Fixes Swift 6 concurrency analyzer errors from `@MainActor` lifecycle delegate methods.
+* Updates minimum supported SDK version to Flutter 3.41/Dart 3.11.
+
+## 2.0.4
+
+* Updates pigeon dev_dependency to ^27.3.2 for analyzer 14 compatibility.
+* Updates minimum supported SDK version to Flutter 3.38/Dart 3.10.
+
+## 2.0.3
+
+* Adds iOS setup instructions to README.
+
+## 2.0.2
+
+* Improves compatibility with UIScene.
+* Updates minimum supported SDK version to Flutter 3.38/Dart 3.10.
+
+## 2.0.1
+
+* Updates to Pigeon 26.
+
+## 2.0.0
+
+* **BREAKING CHANGES:**
+  * Switches to `LocalAuthException` for error reporting.
+  * Removes support for `useErrorDialogs`.
+
 ## 1.6.1
 
 * Removes code for versions of iOS older than 13.0.

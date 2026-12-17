@@ -2,7 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'package:pigeon/pigeon.dart' show TaskQueueType;
 import 'package:pigeon/src/ast.dart';
+import 'package:pigeon/src/generator_tools.dart'
+    show NativeInteropTransport, totalCustomCodecKeysAllowed;
 import 'package:pigeon/src/swift/swift_generator.dart';
 import 'package:test/test.dart';
 
@@ -25,7 +28,7 @@ final Enum emptyEnum = Enum(
 
 void main() {
   test('gen one class', () {
-    final Class classDefinition = Class(
+    final classDefinition = Class(
       name: 'Foobar',
       fields: <NamedType>[
         NamedType(
@@ -34,63 +37,49 @@ void main() {
         ),
       ],
     );
-    final Root root = Root(
-      apis: <Api>[],
-      classes: <Class>[classDefinition],
-      enums: <Enum>[],
-    );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final root = Root(apis: <Api>[], classes: <Class>[classDefinition], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('struct Foobar'));
     expect(code, contains('var field1: Int64? = nil'));
-    expect(
-      code,
-      contains('static func fromList(_ pigeonVar_list: [Any?]) -> Foobar?'),
-    );
+    expect(code, contains('static func fromList(_ pigeonVar_list: [Any?]) -> Foobar?'));
     expect(code, contains('func toList() -> [Any?]'));
     expect(code, isNot(contains('if (')));
   });
 
+  test('fileSpecificClassNameComponent defaults to UpperCamelCase from swiftOut', () {
+    final swiftOptions = InternalSwiftOptions.fromSwiftOptions(
+      const SwiftOptions(),
+      swiftOut: 'path/to/messages.g.swift',
+    );
+    expect(swiftOptions.fileSpecificClassNameComponent, equals('Messages'));
+  });
+
   test('gen one enum', () {
-    final Enum anEnum = Enum(
+    final anEnum = Enum(
       name: 'Foobar',
-      members: <EnumMember>[EnumMember(name: 'one'), EnumMember(name: 'two')],
+      members: <EnumMember>[
+        EnumMember(name: 'one'),
+        EnumMember(name: 'two'),
+      ],
     );
-    final Root root = Root(
-      apis: <Api>[],
-      classes: <Class>[],
-      enums: <Enum>[anEnum],
-    );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
-    expect(code, contains('enum Foobar: Int'));
+    final root = Root(apis: <Api>[], classes: <Class>[], enums: <Enum>[anEnum]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('enum Foobar: Int, CaseIterable'));
     expect(code, contains('  case one = 0'));
     expect(code, contains('  case two = 1'));
     expect(code, isNot(contains('if (')));
   });
 
   test('primitive enum host', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Bar',
@@ -124,32 +113,20 @@ void main() {
         ),
       ],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('enum Foo: Int'));
-    expect(
-      code,
-      contains(
-        'let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)',
-      ),
-    );
+    expect(code, contains('let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)'));
     expect(code, contains('return Foo(rawValue: enumResultAsInt)'));
     expect(code, contains('let fooArg = args[0] as! Foo'));
     expect(code, isNot(contains('if (')));
   });
 
   test('gen one host api', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -198,18 +175,11 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('protocol Api'));
     expect(code, matches('func doSomething.*Input.*Output'));
     expect(code, contains('doSomethingChannel.setMessageHandler'));
@@ -217,7 +187,7 @@ void main() {
   });
 
   test('all the simple datatypes header', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[],
       classes: <Class>[
         Class(
@@ -240,31 +210,19 @@ void main() {
               name: 'aString',
             ),
             NamedType(
-              type: const TypeDeclaration(
-                baseName: 'Uint8List',
-                isNullable: true,
-              ),
+              type: const TypeDeclaration(baseName: 'Uint8List', isNullable: true),
               name: 'aUint8List',
             ),
             NamedType(
-              type: const TypeDeclaration(
-                baseName: 'Int32List',
-                isNullable: true,
-              ),
+              type: const TypeDeclaration(baseName: 'Int32List', isNullable: true),
               name: 'aInt32List',
             ),
             NamedType(
-              type: const TypeDeclaration(
-                baseName: 'Int64List',
-                isNullable: true,
-              ),
+              type: const TypeDeclaration(baseName: 'Int64List', isNullable: true),
               name: 'aInt64List',
             ),
             NamedType(
-              type: const TypeDeclaration(
-                baseName: 'Float64List',
-                isNullable: true,
-              ),
+              type: const TypeDeclaration(baseName: 'Float64List', isNullable: true),
               name: 'aFloat64List',
             ),
           ],
@@ -273,18 +231,11 @@ void main() {
       enums: <Enum>[],
     );
 
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('var aBool: Bool? = nil'));
     expect(code, contains('var aInt: Int64? = nil'));
     expect(code, contains('var aDouble: Double? = nil'));
@@ -296,32 +247,22 @@ void main() {
   });
 
   test('gen pigeon error type', () {
-    final Root root = Root(apis: <Api>[], classes: <Class>[], enums: <Enum>[]);
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
+    final root = Root(apis: <Api>[], classes: <Class>[], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
 
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('class PigeonError: Error'));
     expect(code, contains('let code: String'));
     expect(code, contains('let message: String?'));
     expect(code, contains('let details: Sendable?'));
-    expect(
-      code,
-      contains('init(code: String, message: String?, details: Sendable?)'),
-    );
+    expect(code, contains('init(code: String, message: String?, details: Sendable?)'));
   });
 
   test('gen one flutter api', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -370,24 +311,15 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('class Api'));
     expect(
       code,
-      contains(
-        'init(binaryMessenger: FlutterBinaryMessenger, messageChannelSuffix: String = "")',
-      ),
+      contains('init(binaryMessenger: FlutterBinaryMessenger, messageChannelSuffix: String = "")'),
     );
     expect(code, matches('func doSomething.*Input.*Output'));
     expect(code, isNot(contains('if (')));
@@ -395,7 +327,7 @@ void main() {
   });
 
   test('gen host void api', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -431,25 +363,18 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, isNot(matches('.*doSomething(.*) ->')));
     expect(code, matches('doSomething(.*)'));
     expect(code, isNot(contains('if (')));
   });
 
   test('gen flutter void return api', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -485,28 +410,18 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
-    expect(
-      code,
-      contains('completion: @escaping (Result<Void, PigeonError>) -> Void'),
-    );
-    expect(code, contains('completion(.success(()))'));
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('func doSomething(arg0 arg0Arg: Input) async throws'));
+    expect(code, contains('continuation.resume()'));
     expect(code, isNot(contains('if (')));
   });
 
   test('gen host void argument api', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -537,18 +452,11 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('func doSomething() throws -> Output'));
     expect(code, contains('let result = try api.doSomething()'));
     expect(code, contains('reply(wrapResult(result))'));
@@ -556,7 +464,7 @@ void main() {
   });
 
   test('gen flutter void argument api', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -587,30 +495,18 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
-    expect(
-      code,
-      contains(
-        'func doSomething(completion: @escaping (Result<Output, PigeonError>) -> Void)',
-      ),
-    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('func doSomething() async throws -> Output'));
     expect(code, contains('channel.sendMessage(nil'));
     expect(code, isNot(contains('if (')));
   });
 
   test('gen list', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[],
       classes: <Class>[
         Class(
@@ -625,25 +521,18 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('struct Foobar'));
     expect(code, contains('var field1: [Any?]? = nil'));
     expect(code, isNot(contains('if (')));
   });
 
   test('gen map', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[],
       classes: <Class>[
         Class(
@@ -658,38 +547,27 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('struct Foobar'));
     expect(code, contains('var field1: [AnyHashable?: Any?]? = nil'));
     expect(code, isNot(contains('if (')));
   });
 
   test('gen nested', () {
-    final Class classDefinition = Class(
+    final classDefinition = Class(
       name: 'Outer',
       fields: <NamedType>[
         NamedType(
-          type: TypeDeclaration(
-            baseName: 'Nested',
-            associatedClass: emptyClass,
-            isNullable: true,
-          ),
+          type: TypeDeclaration(baseName: 'Nested', associatedClass: emptyClass, isNullable: true),
           name: 'nested',
         ),
       ],
     );
-    final Class nestedClass = Class(
+    final nestedClass = Class(
       name: 'Nested',
       fields: <NamedType>[
         NamedType(
@@ -698,34 +576,21 @@ void main() {
         ),
       ],
     );
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[],
       classes: <Class>[classDefinition, nestedClass],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('struct Outer'));
     expect(code, contains('struct Nested'));
     expect(code, contains('var nested: Nested? = nil'));
-    expect(
-      code,
-      contains('static func fromList(_ pigeonVar_list: [Any?]) -> Outer?'),
-    );
-    expect(
-      code,
-      contains('let nested: Nested? = nilOrValue(pigeonVar_list[0])'),
-    );
+    expect(code, contains('static func fromList(_ pigeonVar_list: [Any?]) -> Outer?'));
+    expect(code, contains('let nested: Nested? = nilOrValue(pigeonVar_list[0])'));
     expect(code, contains('func toList() -> [Any?]'));
     expect(code, isNot(contains('if (')));
     // Single-element list serializations should not have a trailing comma.
@@ -733,7 +598,7 @@ void main() {
   });
 
   test('gen one async Host Api', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -783,26 +648,142 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('protocol Api'));
+    expect(code, contains('func doSomething(arg: Input) async throws -> Output'));
+    expect(
+      code,
+      contains(
+        'Task { @MainActor in\n          do {\n            let result = try await api.doSomething(arg: argArg)\n            reply(wrapResult(result))',
+      ),
+    );
+  });
+
+  test('async method with TaskQueue generates Task without @MainActor', () {
+    final root = Root(
+      apis: <Api>[
+        AstHostApi(
+          name: 'Api',
+          methods: <Method>[
+            Method(
+              name: 'doSomething',
+              location: ApiLocation.host,
+              returnType: const TypeDeclaration(baseName: 'Output', isNullable: false),
+              isAsynchronous: true,
+              taskQueueType: TaskQueueType.serialBackgroundThread,
+              parameters: <Parameter>[
+                Parameter(
+                  name: 'arg',
+                  type: const TypeDeclaration(baseName: 'Input', isNullable: false),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+      classes: <Class>[
+        Class(
+          name: 'Input',
+          fields: <NamedType>[
+            NamedType(
+              type: const TypeDeclaration(baseName: 'String', isNullable: true),
+              name: 'input',
+            ),
+          ],
+        ),
+        Class(
+          name: 'Output',
+          fields: <NamedType>[
+            NamedType(
+              type: const TypeDeclaration(baseName: 'String', isNullable: true),
+              name: 'output',
+            ),
+          ],
+        ),
+      ],
+      enums: <Enum>[],
+    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('protocol Api'));
+    expect(code, contains('func doSomething(arg: Input) async throws -> Output'));
+    expect(
+      code,
+      contains(
+        'Task {\n          do {\n            let result = try await api.doSomething(arg: argArg)\n            reply(wrapResult(result))',
+      ),
+    );
+    expect(code, isNot(contains('Task { @MainActor in')));
+  });
+
+  test('asyncCallback emits callback-based host api method', () {
+    final root = Root(
+      apis: <Api>[
+        AstHostApi(
+          name: 'Api',
+          methods: <Method>[
+            Method(
+              name: 'doSomething',
+              location: ApiLocation.host,
+              returnType: const TypeDeclaration(baseName: 'Output', isNullable: false),
+              isAsynchronous: true,
+              isAsynchronousCallback: true,
+              parameters: <Parameter>[
+                Parameter(
+                  name: 'arg',
+                  type: const TypeDeclaration(baseName: 'Input', isNullable: false),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+      classes: <Class>[
+        Class(
+          name: 'Input',
+          fields: <NamedType>[
+            NamedType(
+              type: const TypeDeclaration(baseName: 'String', isNullable: true),
+              name: 'input',
+            ),
+          ],
+        ),
+        Class(
+          name: 'Output',
+          fields: <NamedType>[
+            NamedType(
+              type: const TypeDeclaration(baseName: 'String', isNullable: true),
+              name: 'output',
+            ),
+          ],
+        ),
+      ],
+      enums: <Enum>[],
+    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('protocol Api'));
+    expect(
+      code,
+      contains(
+        'func doSomething(arg: Input, completion: @escaping (Result<Output, Error>) -> Void)',
+      ),
+    );
     expect(code, contains('api.doSomething(arg: argArg) { result in'));
-    expect(code, contains('reply(wrapResult(res))'));
-    expect(code, isNot(contains('if (')));
   });
 
   test('gen one async Flutter Api', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -852,58 +833,79 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('class Api'));
-    expect(code, matches('func doSomething.*Input.*completion.*Output.*Void'));
+    expect(code, matches(r'@MainActor func doSomething.*Input.*async throws -> Output'));
     expect(code, isNot(contains('if (')));
   });
 
-  test('gen one enum class', () {
-    final Enum anEnum = Enum(
-      name: 'Enum1',
-      members: <EnumMember>[EnumMember(name: 'one'), EnumMember(name: 'two')],
+  test('flutter api methods use @MainActor for async but not callback', () {
+    final root = Root(
+      apis: <Api>[
+        AstFlutterApi(
+          name: 'Api',
+          methods: <Method>[
+            Method(
+              name: 'asyncMethod',
+              location: ApiLocation.flutter,
+              parameters: <Parameter>[],
+              returnType: const TypeDeclaration.voidDeclaration(),
+              isAsynchronous: true,
+            ),
+            Method(
+              name: 'callbackMethod',
+              location: ApiLocation.flutter,
+              parameters: <Parameter>[],
+              returnType: const TypeDeclaration.voidDeclaration(),
+              isAsynchronous: true,
+              isAsynchronousCallback: true,
+            ),
+          ],
+        ),
+      ],
+      classes: <Class>[],
+      enums: <Enum>[],
     );
-    final Class classDefinition = Class(
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('@MainActor func asyncMethod() async throws'));
+    expect(
+      code,
+      contains('func callbackMethod(completion: @escaping (Result<Void, PigeonError>) -> Void)'),
+    );
+    expect(code, isNot(contains('@MainActor func callbackMethod')));
+  });
+
+  test('gen one enum class', () {
+    final anEnum = Enum(
+      name: 'Enum1',
+      members: <EnumMember>[
+        EnumMember(name: 'one'),
+        EnumMember(name: 'two'),
+      ],
+    );
+    final classDefinition = Class(
       name: 'EnumClass',
       fields: <NamedType>[
         NamedType(
-          type: TypeDeclaration(
-            baseName: 'Enum1',
-            associatedEnum: emptyEnum,
-            isNullable: true,
-          ),
+          type: TypeDeclaration(baseName: 'Enum1', associatedEnum: emptyEnum, isNullable: true),
           name: 'enum1',
         ),
       ],
     );
-    final Root root = Root(
-      apis: <Api>[],
-      classes: <Class>[classDefinition],
-      enums: <Enum>[anEnum],
-    );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final root = Root(apis: <Api>[], classes: <Class>[classDefinition], enums: <Enum>[anEnum]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('enum Enum1: Int'));
     expect(code, contains('case one = 0'));
     expect(code, contains('case two = 1'));
@@ -911,64 +913,46 @@ void main() {
   });
 
   test('header', () {
-    final Root root = Root(apis: <Api>[], classes: <Class>[], enums: <Enum>[]);
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
+    final root = Root(apis: <Api>[], classes: <Class>[], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(
       swiftOut: '',
       copyrightHeader: <String>['hello world', ''],
     );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, startsWith('// hello world'));
     // There should be no trailing whitespace on generated comments.
     expect(code, isNot(matches(RegExp(r'^//.* $', multiLine: true))));
   });
 
   test('generics - list', () {
-    final Class classDefinition = Class(
+    final classDefinition = Class(
       name: 'Foobar',
       fields: <NamedType>[
         NamedType(
           type: const TypeDeclaration(
             baseName: 'List',
             isNullable: true,
-            typeArguments: <TypeDeclaration>[
-              TypeDeclaration(baseName: 'int', isNullable: true),
-            ],
+            typeArguments: <TypeDeclaration>[TypeDeclaration(baseName: 'int', isNullable: true)],
           ),
           name: 'field1',
         ),
       ],
     );
-    final Root root = Root(
-      apis: <Api>[],
-      classes: <Class>[classDefinition],
-      enums: <Enum>[],
-    );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final root = Root(apis: <Api>[], classes: <Class>[classDefinition], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('struct Foobar'));
     expect(code, contains('var field1: [Int64?]'));
   });
 
   test('generics - maps', () {
-    final Class classDefinition = Class(
+    final classDefinition = Class(
       name: 'Foobar',
       fields: <NamedType>[
         NamedType(
@@ -984,29 +968,18 @@ void main() {
         ),
       ],
     );
-    final Root root = Root(
-      apis: <Api>[],
-      classes: <Class>[classDefinition],
-      enums: <Enum>[],
-    );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final root = Root(apis: <Api>[], classes: <Class>[classDefinition], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('struct Foobar'));
     expect(code, contains('var field1: [String?: String?]'));
   });
 
   test('host generics argument', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1034,23 +1007,16 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('func doit(arg: [Int64?]'));
   });
 
   test('flutter generics argument', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -1078,23 +1044,16 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('func doit(arg argArg: [Int64?]'));
   });
 
   test('host generics return', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1117,25 +1076,18 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('func doit() throws -> [Int64?]'));
     expect(code, contains('let result = try api.doit()'));
     expect(code, contains('reply(wrapResult(result))'));
   });
 
   test('flutter generics return', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -1158,30 +1110,18 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
-    expect(
-      code,
-      contains(
-        'func doit(completion: @escaping (Result<[Int64?], PigeonError>) -> Void)',
-      ),
-    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('func doit() async throws -> [Int64?]'));
     expect(code, contains('let result = listResponse[0] as! [Int64?]'));
-    expect(code, contains('completion(.success(result))'));
+    expect(code, contains('continuation.resume(returning: result)'));
   });
 
   test('host multiple args', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1192,23 +1132,14 @@ void main() {
               parameters: <Parameter>[
                 Parameter(
                   name: 'x',
-                  type: const TypeDeclaration(
-                    isNullable: false,
-                    baseName: 'int',
-                  ),
+                  type: const TypeDeclaration(isNullable: false, baseName: 'int'),
                 ),
                 Parameter(
                   name: 'y',
-                  type: const TypeDeclaration(
-                    isNullable: false,
-                    baseName: 'int',
-                  ),
+                  type: const TypeDeclaration(isNullable: false, baseName: 'int'),
                 ),
               ],
-              returnType: const TypeDeclaration(
-                baseName: 'int',
-                isNullable: false,
-              ),
+              returnType: const TypeDeclaration(baseName: 'int', isNullable: false),
             ),
           ],
         ),
@@ -1216,18 +1147,11 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('func add(x: Int64, y: Int64) throws -> Int64'));
     expect(code, contains('let args = message as! [Any?]'));
     expect(code, contains('let xArg = args[0] as! Int64'));
@@ -1237,7 +1161,7 @@ void main() {
   });
 
   test('flutter multiple args', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -1248,23 +1172,14 @@ void main() {
               parameters: <Parameter>[
                 Parameter(
                   name: 'x',
-                  type: const TypeDeclaration(
-                    baseName: 'int',
-                    isNullable: false,
-                  ),
+                  type: const TypeDeclaration(baseName: 'int', isNullable: false),
                 ),
                 Parameter(
                   name: 'y',
-                  type: const TypeDeclaration(
-                    baseName: 'int',
-                    isNullable: false,
-                  ),
+                  type: const TypeDeclaration(baseName: 'int', isNullable: false),
                 ),
               ],
-              returnType: const TypeDeclaration(
-                baseName: 'int',
-                isNullable: false,
-              ),
+              returnType: const TypeDeclaration(baseName: 'int', isNullable: false),
             ),
           ],
         ),
@@ -1272,35 +1187,46 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('let channel = FlutterBasicMessageChannel'));
     expect(code, contains('let result = listResponse[0] as! Int64'));
-    expect(code, contains('completion(.success(result))'));
-    expect(
-      code,
-      contains(
-        'func add(x xArg: Int64, y yArg: Int64, completion: @escaping (Result<Int64, PigeonError>) -> Void)',
-      ),
+    expect(code, contains('continuation.resume(returning: result)'));
+    expect(code, contains('func add(x xArg: Int64, y yArg: Int64) async throws -> Int64'));
+    expect(code, contains('channel.sendMessage([xArg, yArg] as [Any?]) { response in'));
+  });
+
+  test('non-null return from flutter api treats NSNull as null', () {
+    final root = Root(
+      apis: <Api>[
+        AstFlutterApi(
+          name: 'Api',
+          methods: <Method>[
+            Method(
+              name: 'doit',
+              location: ApiLocation.flutter,
+              parameters: <Parameter>[],
+              returnType: const TypeDeclaration(baseName: 'int', isNullable: false),
+            ),
+          ],
+        ),
+      ],
+      classes: <Class>[],
+      enums: <Enum>[],
     );
-    expect(
-      code,
-      contains('channel.sendMessage([xArg, yArg] as [Any?]) { response in'),
-    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('else if PigeonInternal.isNullish(listResponse[0]) {'));
   });
 
   test('return nullable host', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1308,10 +1234,7 @@ void main() {
             Method(
               name: 'doit',
               location: ApiLocation.host,
-              returnType: const TypeDeclaration(
-                baseName: 'int',
-                isNullable: true,
-              ),
+              returnType: const TypeDeclaration(baseName: 'int', isNullable: true),
               parameters: <Parameter>[],
             ),
           ],
@@ -1320,23 +1243,16 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('func doit() throws -> Int64?'));
   });
 
   test('return nullable host async', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1344,10 +1260,7 @@ void main() {
             Method(
               name: 'doit',
               location: ApiLocation.host,
-              returnType: const TypeDeclaration(
-                baseName: 'int',
-                isNullable: true,
-              ),
+              returnType: const TypeDeclaration(baseName: 'int', isNullable: true),
               isAsynchronous: true,
               parameters: <Parameter>[],
             ),
@@ -1357,28 +1270,16 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
-    expect(
-      code,
-      contains(
-        'func doit(completion: @escaping (Result<Int64?, Error>) -> Void',
-      ),
-    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('func doit() async throws -> Int64?'));
   });
 
   test('nullable argument host', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1390,10 +1291,7 @@ void main() {
               parameters: <Parameter>[
                 Parameter(
                   name: 'foo',
-                  type: const TypeDeclaration(
-                    baseName: 'int',
-                    isNullable: true,
-                  ),
+                  type: const TypeDeclaration(baseName: 'int', isNullable: true),
                 ),
               ],
             ),
@@ -1403,23 +1301,16 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('let fooArg: Int64? = nilOrValue(args[0])'));
   });
 
   test('nullable argument flutter', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -1431,10 +1322,7 @@ void main() {
               parameters: <Parameter>[
                 Parameter(
                   name: 'foo',
-                  type: const TypeDeclaration(
-                    baseName: 'int',
-                    isNullable: true,
-                  ),
+                  type: const TypeDeclaration(baseName: 'int', isNullable: true),
                 ),
               ],
             ),
@@ -1444,28 +1332,16 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
-    expect(
-      code,
-      contains(
-        'func doit(foo fooArg: Int64?, completion: @escaping (Result<Void, PigeonError>) -> Void)',
-      ),
-    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('func doit(foo fooArg: Int64?) async throws'));
   });
 
   test('nonnull fields', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1493,10 +1369,7 @@ void main() {
           name: 'Input',
           fields: <NamedType>[
             NamedType(
-              type: const TypeDeclaration(
-                baseName: 'String',
-                isNullable: false,
-              ),
+              type: const TypeDeclaration(baseName: 'String', isNullable: false),
               name: 'input',
             ),
           ],
@@ -1504,23 +1377,16 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('var input: String\n'));
   });
 
   test('transfers documentation comments', () {
-    final List<String> comments = <String>[
+    final comments = <String>[
       ' api comment',
       ' api method comment',
       ' class comment',
@@ -1528,12 +1394,12 @@ void main() {
       ' enum comment',
       ' enum member comment',
     ];
-    int count = 0;
+    var count = 0;
 
-    final List<String> unspacedComments = <String>['////////'];
-    int unspacedCount = 0;
+    final unspacedComments = <String>['////////'];
+    var unspacedCount = 0;
 
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'api',
@@ -1547,10 +1413,7 @@ void main() {
               parameters: <Parameter>[
                 Parameter(
                   name: 'field',
-                  type: const TypeDeclaration(
-                    baseName: 'int',
-                    isNullable: true,
-                  ),
+                  type: const TypeDeclaration(baseName: 'int', isNullable: true),
                 ),
               ],
             ),
@@ -1580,40 +1443,27 @@ void main() {
       enums: <Enum>[
         Enum(
           name: 'enum',
-          documentationComments: <String>[
-            comments[count++],
-            unspacedComments[unspacedCount++],
-          ],
+          documentationComments: <String>[comments[count++], unspacedComments[unspacedCount++]],
           members: <EnumMember>[
-            EnumMember(
-              name: 'one',
-              documentationComments: <String>[comments[count++]],
-            ),
+            EnumMember(name: 'one', documentationComments: <String>[comments[count++]]),
             EnumMember(name: 'two'),
           ],
         ),
       ],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
-    for (final String comment in comments) {
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    for (final comment in comments) {
       expect(code, contains('///$comment'));
     }
     expect(code, contains('/// ///'));
   });
 
   test('creates custom codecs', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -1663,23 +1513,16 @@ void main() {
       ],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains(': FlutterStandardReader '));
   });
 
   test('swift function signature', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1689,17 +1532,11 @@ void main() {
               location: ApiLocation.host,
               parameters: <Parameter>[
                 Parameter(
-                  type: const TypeDeclaration(
-                    baseName: 'int',
-                    isNullable: false,
-                  ),
+                  type: const TypeDeclaration(baseName: 'int', isNullable: false),
                   name: 'value',
                 ),
                 Parameter(
-                  type: const TypeDeclaration(
-                    baseName: 'String',
-                    isNullable: false,
-                  ),
+                  type: const TypeDeclaration(baseName: 'String', isNullable: false),
                   name: 'key',
                 ),
               ],
@@ -1712,23 +1549,16 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('func setValue(_ value: Int64, for key: String)'));
   });
 
   test('swift function signature with same name argument', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1738,10 +1568,7 @@ void main() {
               location: ApiLocation.host,
               parameters: <Parameter>[
                 Parameter(
-                  type: const TypeDeclaration(
-                    baseName: 'String',
-                    isNullable: false,
-                  ),
+                  type: const TypeDeclaration(baseName: 'String', isNullable: false),
                   name: 'key',
                 ),
               ],
@@ -1754,23 +1581,16 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('func removeValue(key: String)'));
   });
 
   test('swift function signature with no arguments', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstHostApi(
           name: 'Api',
@@ -1788,23 +1608,16 @@ void main() {
       classes: <Class>[],
       enums: <Enum>[],
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions swiftOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      swiftOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(code, contains('func removeAll()'));
   });
 
   test('connection error contains channel name', () {
-    final Root root = Root(
+    final root = Root(
       apis: <Api>[
         AstFlutterApi(
           name: 'Api',
@@ -1816,10 +1629,7 @@ void main() {
               parameters: <Parameter>[
                 Parameter(
                   name: 'field',
-                  type: const TypeDeclaration(
-                    baseName: 'int',
-                    isNullable: true,
-                  ),
+                  type: const TypeDeclaration(baseName: 'int', isNullable: true),
                 ),
               ],
             ),
@@ -1830,22 +1640,15 @@ void main() {
       enums: <Enum>[],
       containsFlutterApi: true,
     );
-    final StringBuffer sink = StringBuffer();
-    const InternalSwiftOptions kotlinOptions = InternalSwiftOptions(
-      swiftOut: '',
-    );
-    const SwiftGenerator generator = SwiftGenerator();
-    generator.generate(
-      kotlinOptions,
-      root,
-      sink,
-      dartPackageName: DEFAULT_PACKAGE_NAME,
-    );
-    final String code = sink.toString();
+    final sink = StringBuffer();
+    const kotlinOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(kotlinOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
     expect(
       code,
       contains(
-        'completion(.failure(createConnectionError(withChannelName: channelName)))',
+        'continuation.resume(throwing: createConnectionError(withChannelName: channelName))',
       ),
     );
     expect(
@@ -1854,5 +1657,1522 @@ void main() {
         'return PigeonError(code: "channel-error", message: "Unable to establish connection on channel: \'\\(channelName)\'.", details: "")',
       ),
     );
+  });
+
+  test('data class equality', () {
+    final classDefinition = Class(
+      name: 'Foobar',
+      fields: <NamedType>[
+        NamedType(
+          type: const TypeDeclaration(baseName: 'int', isNullable: true),
+          name: 'field1',
+        ),
+      ],
+    );
+    final root = Root(apis: <Api>[], classes: <Class>[classDefinition], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('static func == (lhs: Foobar, rhs: Foobar) -> Bool {'));
+    expect(code, contains('func hash(into hasher: inout Hasher) {'));
+  });
+
+  test('data class equality multi-field', () {
+    final classDefinition = Class(
+      name: 'Foobar',
+      fields: <NamedType>[
+        NamedType(
+          type: const TypeDeclaration(baseName: 'int', isNullable: true),
+          name: 'field1',
+        ),
+        NamedType(
+          type: const TypeDeclaration(baseName: 'String', isNullable: true),
+          name: 'field2',
+        ),
+      ],
+    );
+    final root = Root(apis: <Api>[], classes: <Class>[classDefinition], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('static func == (lhs: Foobar, rhs: Foobar) -> Bool {'));
+    expect(code, contains('func hash(into hasher: inout Hasher) {'));
+  });
+
+  test('data class toString', () {
+    final classDefinition = Class(
+      name: 'Foobar',
+      fields: <NamedType>[
+        NamedType(
+          type: const TypeDeclaration(baseName: 'int', isNullable: true),
+          name: 'field1',
+        ),
+      ],
+    );
+    final root = Root(apis: <Api>[], classes: <Class>[classDefinition], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains(': Hashable, CustomStringConvertible'));
+    expect(code, contains('public var description: String {'));
+    expect(code, contains(r'return "Foobar(field1: \(String(describing: field1)))"'));
+  });
+
+  test('gen constants', () {
+    final root = Root(
+      apis: <Api>[],
+      classes: <Class>[],
+      enums: <Enum>[],
+      constants: <Constant>[
+        Constant(
+          name: 'stringConst',
+          type: const TypeDeclaration(baseName: 'String', isNullable: false),
+          value: 'hello',
+        ),
+        Constant(
+          name: 'intConst',
+          type: const TypeDeclaration(baseName: 'int', isNullable: false),
+          value: 42,
+        ),
+        Constant(
+          name: 'doubleConst',
+          type: const TypeDeclaration(baseName: 'double', isNullable: false),
+          value: 3.14,
+        ),
+        Constant(
+          name: 'boolConst',
+          type: const TypeDeclaration(baseName: 'bool', isNullable: false),
+          value: true,
+        ),
+      ],
+    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '');
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('let stringConst: String = "hello"'));
+    expect(code, contains('let intConst: Int64 = 42'));
+    expect(code, contains('let doubleConst: Double = 3.14'));
+    expect(code, contains('let boolConst: Bool = true'));
+  });
+
+  test('ffi codec initializes NSMutableArray and NSMutableDictionary with capacity', () {
+    final root = Root(apis: <Api>[], classes: <Class>[], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '', useFfi: true);
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('let res: NSMutableArray = NSMutableArray(capacity: list.count)'));
+    expect(
+      code,
+      contains('let res: NSMutableDictionary = NSMutableDictionary(capacity: dict.count)'),
+    );
+  });
+
+  test('swift generator handles HostApi and FlutterApi multi-instance registration and unregister', () {
+    final root = Root(
+      apis: <Api>[
+        AstHostApi(
+          name: 'HostApi',
+          methods: <Method>[
+            Method(
+              name: 'doSomething',
+              location: ApiLocation.host,
+              returnType: const TypeDeclaration.voidDeclaration(),
+              parameters: <Parameter>[],
+            ),
+          ],
+        ),
+        AstFlutterApi(
+          name: 'FlutterApi',
+          methods: <Method>[
+            Method(
+              name: 'onEvent',
+              location: ApiLocation.flutter,
+              returnType: const TypeDeclaration.voidDeclaration(),
+              parameters: <Parameter>[],
+            ),
+          ],
+        ),
+      ],
+      classes: <Class>[],
+      enums: <Enum>[],
+    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '', useFfi: true);
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('  static let defaultInstanceName'));
+    expect(code, isNot(contains('fileprivate static let defaultInstanceName')));
+    expect(code, contains('protocol HostApi: AnyObject {'));
+    expect(code, contains('\nclass HostApiInstanceTracker {'));
+    expect(code, contains('static let lock = NSLock()'));
+    expect(code, contains('static var instancesOfHostApi = [String: [HostApiSetup]]()'));
+    expect(code, isNot(contains('@discardableResult')));
+    expect(code, contains('\n  override init() {}'));
+    expect(code, isNot(contains('private override init() {}')));
+    expect(code, isNot(contains('name: String?')));
+    expect(
+      code,
+      contains(
+        'static func register(api: HostApi, registrar: FlutterPluginRegistrar, name: String = PigeonInternal.defaultInstanceName) {',
+      ),
+    );
+    expect(
+      code,
+      contains(
+        'static func unregister(api: HostApi, registrar: FlutterPluginRegistrar, name: String = PigeonInternal.defaultInstanceName) {',
+      ),
+    );
+    expect(
+      code,
+      contains('fileprivate static func register(api: HostApi, engineKey: Int64, name: String) {'),
+    );
+    expect(
+      code,
+      contains(
+        'fileprivate static func unregister(api: HostApi, engineKey: Int64, name: String) {',
+      ),
+    );
+    expect(code, isNot(contains('@objc static func register(api: HostApi')));
+    expect(code, isNot(contains('static func unregister(setup:')));
+    expect(code, isNot(contains('static func getInstance(name: String')));
+    expect(
+      code,
+      contains(
+        '@objc static func pigeonResolveInstance(engineId: Int64, affinityKey: Int64, name: String = PigeonInternal.defaultInstanceName) -> HostApiSetup? {',
+      ),
+    );
+    expect(
+      code,
+      contains('@objc static func pigeonEngineKey(of instance: HostApiSetup) -> Int64 {'),
+    );
+    expect(code, contains('private var engineKey: Int64 = Int64.min'));
+    expect(
+      code,
+      contains(
+        r'if engineId != Int64.min, let match = list.last(where: { $0.engineKey == engineId }) {',
+      ),
+    );
+    expect(
+      code,
+      contains(
+        r'if affinityKey != Int64.min, let match = list.last(where: { $0.engineKey == affinityKey }) {',
+      ),
+    );
+    expect(
+      code,
+      contains(r'if list.contains(where: { $0.api === api && $0.engineKey == engineKey }) {'),
+    );
+    expect(code, contains(r'let keys = Set(list.filter { $0.api === api }.map { $0.engineKey })'));
+    expect(code, contains('guard keys.count == 1, let onlyKey = keys.first else {'));
+    expect(code, contains('if existing === api && entry.engineKey == removeKey {'));
+    expect(code, isNot(contains('resolvedName')));
+    expect(code, contains('private func resolveApi() throws -> HostApi'));
+    expect(code, contains('code: "unregistered-instance"'));
+    expect(code, isNot(contains('api!.')));
+    expect(code, isNot(contains('Swift.type(of: api) is AnyClass')));
+    expect(code, contains('HostApiInstanceTracker.instancesOfHostApi.removeValue(forKey: name)'));
+    expect(code, isNot(contains('return HostApiInstanceTracker.instancesOfHostApi[name]?.last')));
+    expect(
+      code,
+      contains('@objc class FlutterApiRegistrar: NSObject {\n  static var registeredFlutterApi'),
+    );
+    expect(code, contains('  static var registeredFlutterApi = [String: [FlutterApi]]()'));
+    expect(code, isNot(contains('private static var registeredFlutterApi')));
+    expect(
+      code,
+      contains(
+        '@objc static func registerInstance(api: FlutterApiBridge, engineId: Int64, affinityKey: Int64, name: String = PigeonInternal.defaultInstanceName)',
+      ),
+    );
+    expect(code, isNot(contains('@objc static func register(api: FlutterApiBridge')));
+    expect(
+      code,
+      contains(r'if let index = list.firstIndex(where: { ($0.api as AnyObject) === apiObject }) {'),
+    );
+    expect(code, contains('list[index] = registration'));
+    expect(
+      code,
+      contains(
+        '@objc static func unregisterInstance(api: FlutterApiBridge, name: String = PigeonInternal.defaultInstanceName)',
+      ),
+    );
+    expect(
+      code,
+      contains(
+        'static func getInstance(registrar: FlutterPluginRegistrar, name: String = PigeonInternal.defaultInstanceName) -> FlutterApi? {',
+      ),
+    );
+    expect(
+      code,
+      isNot(
+        contains(
+          'static func getInstance(name: String = PigeonInternal.defaultInstanceName) -> FlutterApi?',
+        ),
+      ),
+    );
+    expect(code, isNot(contains('FlutterApiRegistrar.getInstance(name: name)')));
+    expect(
+      code,
+      contains(
+        r'if engineKey != Int64.min, let match = list.last(where: { $0.engineId == engineKey }) ?? list.last(where: { $0.affinityKey == engineKey }) {',
+      ),
+    );
+    expect(code, isNot(contains(r'$0.engineId == engineKey || $0.affinityKey == engineKey')));
+    expect(code, contains('fileprivate let engineId: Int64'));
+    expect(code, contains('fileprivate let affinityKey: Int64'));
+    expect(code, contains('FlutterApiRegistrar.registeredFlutterApi.removeValue(forKey: name)'));
+    expect(
+      code,
+      contains(
+        r'if let index = list.firstIndex(where: { $0.api === api && $0.engineKey == engineKey }) {',
+      ),
+    );
+    expect(code, contains('list.append(list.remove(at: index))'));
+    expect(code, contains('/// Registers `api` under `name`'));
+    expect(code, contains('/// Instances are matched by identity.'));
+    expect(code, isNot(contains('/// Returns an instance registered under `name`')));
+
+    // Flutter-typed members must compile without the Flutter module (swiftgen).
+    expect(
+      code,
+      contains(
+        '#if canImport(Flutter)\n  import Flutter\n#elseif canImport(FlutterMacOS)\n  import FlutterMacOS\n#endif',
+      ),
+    );
+    expect(code, isNot(contains('#error("Unsupported platform.")')));
+    final flutterTypedMember = RegExp(r'^.*FlutterPluginRegistrar.*$', multiLine: true);
+    final guard = RegExp(r'^\s*#if canImport\(Flutter\) \|\| canImport\(FlutterMacOS\)$');
+    final List<String> lines = code.split('\n');
+    for (final RegExpMatch match in flutterTypedMember.allMatches(code)) {
+      final int lineIndex = code.substring(0, match.start).split('\n').length - 1;
+      final int guardIndex = lines.lastIndexWhere(guard.hasMatch, lineIndex);
+      final int endIndex = lines.lastIndexWhere(
+        (String line) => line.trim() == '#endif',
+        lineIndex,
+      );
+      expect(guardIndex, greaterThan(endIndex), reason: 'Unguarded: ${match.group(0)}');
+      expect(match.group(0), isNot(contains('@objc')));
+    }
+
+    // Engine key helper.
+    expect(code, contains('fileprivate enum PigeonEngineKeys {'));
+    expect(code, contains('NSMapTable<AnyObject, NSNumber>.weakToStrongObjects()'));
+    expect(code, contains('private static var nextSyntheticKey: Int64 = -1'));
+    expect(code, contains('NSSelectorFromString("engineIdentifier")'));
+    expect(code, contains('value(forKey: "engineIdentifier") as? NSNumber'));
+    expect(code, contains('identifier.int64Value != 0'));
+    expect(code, contains('private static let lock = NSRecursiveLock()'));
+    expect(code, contains('static func key(messenger: AnyObject) -> Int64 {'));
+    expect(code, isNot(contains('exactKey')));
+    // The messenger is read via KVC because it can be nil during engine
+    // teardown, and keys are cached per registrar for detach.
+    expect(code, contains('value(forKey: "messenger") as AnyObject?'));
+    expect(code, isNot(contains('registrar.messenger() as AnyObject')));
+    expect(code, contains('private static let registrarKeys'));
+    expect(
+      code,
+      contains('registrarKeys.setObject(NSNumber(value: resolved), forKey: registrarObject)'),
+    );
+
+    final nonFfiSink = StringBuffer();
+    generator.generate(
+      const InternalSwiftOptions(swiftOut: ''),
+      root,
+      nonFfiSink,
+      dartPackageName: DEFAULT_PACKAGE_NAME,
+    );
+    expect(nonFfiSink.toString(), contains('protocol HostApi {'));
+    expect(nonFfiSink.toString(), isNot(contains('protocol HostApi: AnyObject')));
+  });
+
+  test('ffi bridges of sealed class subclasses extend the sealed bridge', () {
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '', useFfi: true);
+    const generator = SwiftGenerator();
+    generator.generate(
+      swiftOptions,
+      buildSealedClassRoot(),
+      sink,
+      dartPackageName: DEFAULT_PACKAGE_NAME,
+    );
+    final code = sink.toString();
+
+    expect(code, contains('protocol Shape {'));
+    expect(code, contains('struct Circle: Shape, Hashable, CustomStringConvertible {'));
+    expect(code, contains('@objc class ShapeBridge: NSObject {'));
+    expect(code, contains('@objc class CircleBridge: ShapeBridge {'));
+    expect(code, contains('@objc class EmptyShapeBridge: ShapeBridge {'));
+    expect(code, isNot(contains('NSObject, Shape')));
+  });
+
+  test('ffi bridge of a sealed class dispatches to its subclasses', () {
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(
+      swiftOut: '',
+      useFfi: true,
+      nativeInteropTransport: NativeInteropTransport.objects,
+    );
+    const generator = SwiftGenerator();
+    generator.generate(
+      swiftOptions,
+      buildSealedClassRoot(),
+      sink,
+      dartPackageName: DEFAULT_PACKAGE_NAME,
+    );
+    final code = sink.toString();
+
+    expect(code, contains('static func fromSwift(_ pigeonVar_Class: Shape?) -> ShapeBridge? {'));
+    expect(code, contains('case let pigeonVar_value as Circle:'));
+    expect(code, contains('return CircleBridge.fromSwift(pigeonVar_value)'));
+    expect(code, contains('static func toSwift(_ pigeonVar_bridge: ShapeBridge?) -> Shape? {'));
+    expect(code, contains('case let pigeonVar_value as CircleBridge:'));
+    expect(code, contains('return pigeonVar_value.toSwift()'));
+    expect(code, contains('ShapeBridge.toSwift(shapeArg)!'));
+    expect(code, contains('ShapeBridge.toSwift(shapeArg))'));
+    expect(code, contains('ShapeBridge.fromSwift(res)'));
+  });
+
+  test('ffi codec has no branch for sealed classes', () {
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '', useFfi: true);
+    const generator = SwiftGenerator();
+    generator.generate(
+      swiftOptions,
+      buildSealedClassRoot(),
+      sink,
+      dartPackageName: DEFAULT_PACKAGE_NAME,
+    );
+    final code = sink.toString();
+
+    expect(code, contains('} else if (value is CircleBridge) {'));
+    expect(code, isNot(contains('} else if (value is ShapeBridge) {')));
+    expect(code, contains('} else if (value is Circle) {'));
+    expect(code, isNot(contains('} else if (value is Shape) {')));
+  });
+
+  test('ffi bridge without fields inherits init', () {
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '', useFfi: true);
+    const generator = SwiftGenerator();
+    generator.generate(
+      swiftOptions,
+      buildSealedClassRoot(),
+      sink,
+      dartPackageName: DEFAULT_PACKAGE_NAME,
+    );
+    final code = sink.toString();
+
+    expect(code, contains(RegExp(r'@objc class CircleBridge: ShapeBridge \{\s*@objc init\(')));
+    expect(code, isNot(contains(RegExp(r'@objc class ShapeBridge: NSObject \{\s*@objc init\('))));
+    expect(
+      code,
+      isNot(contains(RegExp(r'@objc class EmptyShapeBridge: ShapeBridge \{\s*@objc init\('))),
+    );
+  });
+
+  test('ffi codec is private to its file', () {
+    final root = Root(apis: <Api>[], classes: <Class>[], enums: <Enum>[]);
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '', useFfi: true);
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('private class _PigeonFfiCodec {'));
+    expect(code, isNot(contains('PigeonEngineKeys')));
+    expect(code, isNot(contains('import Flutter')));
+  });
+
+  test('ffi bridge for a class without fields overrides the NSObject initializer', () {
+    final root = Root(
+      apis: <Api>[],
+      classes: <Class>[Class(name: 'Empty', fields: <NamedType>[])],
+      enums: <Enum>[],
+    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(swiftOut: '', useFfi: true);
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('@objc class EmptyBridge: NSObject {\n  @objc override init(\n  ) {'));
+  });
+
+  test('ffi host api bridge', () {
+    const string = TypeDeclaration(baseName: 'String', isNullable: false);
+    final root = Root(
+      apis: <Api>[
+        AstHostApi(
+          name: 'Api',
+          methods: <Method>[
+            Method(
+              name: 'echo',
+              location: ApiLocation.host,
+              parameters: <Parameter>[Parameter(name: 'error', type: string)],
+              returnType: string,
+            ),
+            Method(
+              name: 'later',
+              location: ApiLocation.host,
+              isAsynchronous: true,
+              isAsynchronousCallback: true,
+              parameters: <Parameter>[Parameter(name: 'value', type: string)],
+              returnType: string,
+            ),
+          ],
+        ),
+      ],
+      classes: <Class>[],
+      enums: <Enum>[],
+    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(
+      swiftOut: '',
+      useFfi: true,
+      nativeInteropTransport: NativeInteropTransport.objects,
+    );
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('protocol Api: AnyObject {'));
+    expect(code, contains('\nclass ApiInstanceTracker {'));
+    expect(
+      code,
+      contains(
+        'static func register(api: Api, registrar: FlutterPluginRegistrar, name: String = PigeonInternal.defaultInstanceName) {',
+      ),
+    );
+    expect(code, contains('withExtendedLifetime(displaced) {}'));
+    expect(
+      code,
+      contains(
+        '@objc func echo(error errorArg: NSString, wrappedError: PigeonError) -> NSString? {',
+      ),
+    );
+    expect(code, contains('let activeApi = try resolveApi()'));
+    expect(code, contains('let res: String = try activeApi.echo(error: errorArg as String)'));
+    expect(
+      code,
+      contains(
+        'let res: String = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in',
+      ),
+    );
+    expect(
+      code,
+      contains(
+        r'activeApi.later(value: valueArg as String, completion: { continuation.resume(with: $0) })',
+      ),
+    );
+    expect(code, contains(r'wrappedError.message = "\(Swift.type(of: error))"'));
+  });
+
+  test('ffi flutter api parameters do not shadow the error parameter', () {
+    final root = Root(
+      apis: <Api>[
+        AstFlutterApi(
+          name: 'Api',
+          methods: <Method>[
+            Method(
+              name: 'report',
+              location: ApiLocation.flutter,
+              parameters: <Parameter>[
+                Parameter(
+                  name: 'error',
+                  type: const TypeDeclaration(baseName: 'String', isNullable: false),
+                ),
+              ],
+              returnType: const TypeDeclaration(baseName: 'String', isNullable: false),
+            ),
+          ],
+        ),
+      ],
+      classes: <Class>[],
+      enums: <Enum>[],
+    );
+    final sink = StringBuffer();
+    const swiftOptions = InternalSwiftOptions(
+      swiftOut: '',
+      useFfi: true,
+      nativeInteropTransport: NativeInteropTransport.objects,
+    );
+    const generator = SwiftGenerator();
+    generator.generate(swiftOptions, root, sink, dartPackageName: DEFAULT_PACKAGE_NAME);
+    final code = sink.toString();
+    expect(code, contains('  static var registeredApi = [String: [Api]]()'));
+    expect(
+      code,
+      contains(
+        '@objc static func registerInstance(api: ApiBridge, engineId: Int64, affinityKey: Int64, name: String = PigeonInternal.defaultInstanceName)',
+      ),
+    );
+    expect(
+      code,
+      contains('@objc func report(error errorArg: NSString?, error: PigeonError) -> NSString?'),
+    );
+    expect(code, contains('func report(error errorArg: String) throws -> String {'));
+  });
+
+  group('hybrid native interop transport', () {
+    final dataClass = Class(
+      name: 'Data',
+      fields: <NamedType>[
+        NamedType(
+          name: 'value',
+          type: const TypeDeclaration(baseName: 'int', isNullable: false),
+        ),
+      ],
+    );
+    final dataType = TypeDeclaration(
+      baseName: 'Data',
+      isNullable: true,
+      associatedClass: dataClass,
+    );
+    const intType = TypeDeclaration(baseName: 'int', isNullable: false);
+    const bytesType = TypeDeclaration(baseName: 'Uint8List', isNullable: false);
+
+    List<Method> methods(ApiLocation location) => <Method>[
+      Method(
+        name: 'echoData',
+        location: location,
+        parameters: <Parameter>[
+          Parameter(name: 'count', type: intType),
+          Parameter(name: 'data', type: dataType),
+        ],
+        returnType: dataType,
+      ),
+      Method(
+        name: 'echoBytes',
+        location: location,
+        parameters: <Parameter>[Parameter(name: 'bytes', type: bytesType)],
+        returnType: bytesType,
+      ),
+      Method(
+        name: 'echoAsyncData',
+        location: location,
+        isAsynchronous: true,
+        parameters: <Parameter>[Parameter(name: 'data', type: dataType)],
+        returnType: dataType,
+      ),
+    ];
+
+    String generate({required bool hybrid}) {
+      final root = Root(
+        apis: <Api>[
+          AstHostApi(name: 'HostApi', methods: methods(ApiLocation.host)),
+          AstFlutterApi(name: 'FlutterApi', methods: methods(ApiLocation.flutter)),
+        ],
+        classes: <Class>[dataClass],
+        enums: <Enum>[],
+      );
+      final sink = StringBuffer();
+      const SwiftGenerator().generate(
+        InternalSwiftOptions(
+          swiftOut: '',
+          useFfi: true,
+          fileSpecificClassNameComponent: 'Foo',
+          nativeInteropTransport: hybrid
+              ? NativeInteropTransport.hybrid
+              : NativeInteropTransport.objects,
+        ),
+        root,
+        sink,
+        dartPackageName: DEFAULT_PACKAGE_NAME,
+      );
+      return sink.toString();
+    }
+
+    test('generates a Foundation-only private codec', () {
+      final String code = generate(hybrid: true);
+      expect(code, contains('private struct FooPigeonInteropWriter {'));
+      expect(code, contains('private struct FooPigeonInteropReader {'));
+      expect(code, contains('private enum FooPigeonInteropCodec {'));
+      expect(code, contains('if let value = value as? Data {'));
+      expect(code, contains('mutating func readData() -> Data {'));
+      expect(code, contains('value: read(Int64.self)'));
+      expect(code, contains('writeValue(value.value)'));
+      expect(code, contains('if valueType == Foundation.Data.self {'));
+      expect(code, contains('if let data = value as? Foundation.Data {'));
+      expect(code, contains('if let array = value as? NSArray {'));
+      expect(code, contains('if let dictionary = value as? NSDictionary {'));
+    });
+
+    test('host api setup exposes entry points', () {
+      final String code = generate(hybrid: true);
+      expect(
+        code,
+        contains(
+          '@objc func echoData(count countArg: Int64, pigeonVar_args: NSData, wrappedError: PigeonError) -> NSData? {',
+        ),
+      );
+      expect(code, contains('return FooPigeonInteropCodec.encodeOrNil(res)'));
+      expect(
+        code,
+        contains(
+          '@objc func echoBytes(bytes bytesArg: NSData, wrappedError: PigeonError) -> NSData? {',
+        ),
+      );
+      expect(code, contains('FooPigeonInteropCodec.typedData(bytesArg, as: UInt8.self)'));
+      expect(
+        code,
+        contains(
+          '@objc func echoAsyncData(pigeonVar_args: NSData, wrappedError: PigeonError) async -> NSData? {',
+        ),
+      );
+    });
+
+    test('flutter api protocol takes and returns buffers', () {
+      final String code = generate(hybrid: true);
+      expect(
+        code,
+        contains(
+          '@objc func echoData(count countArg: Int64, pigeonVar_args: NSData, error: PigeonError) -> NSData?',
+        ),
+      );
+      expect(
+        code,
+        contains(
+          r'api.echoData(count: countArg, pigeonVar_args: FooPigeonInteropCodec.encode { $0.writeByte(FooPigeonInteropCodec.typeList); $0.writeSize(1); $0.writeValue(dataArg) }, error: error)',
+        ),
+      );
+    });
+
+    test('codec writes lists and typed data by their declared types', () {
+      final numbers = Class(
+        name: 'Numbers',
+        fields: <NamedType>[
+          NamedType(
+            name: 'ints',
+            type: const TypeDeclaration(
+              baseName: 'List',
+              isNullable: false,
+              typeArguments: <TypeDeclaration>[intType],
+            ),
+          ),
+          NamedType(
+            name: 'longs',
+            type: const TypeDeclaration(baseName: 'Int64List', isNullable: true),
+          ),
+          NamedType(
+            name: 'nestedInts',
+            type: const TypeDeclaration(
+              baseName: 'List',
+              isNullable: false,
+              typeArguments: <TypeDeclaration>[
+                TypeDeclaration(
+                  baseName: 'List',
+                  isNullable: false,
+                  typeArguments: <TypeDeclaration>[intType],
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+      final root = Root(
+        apis: <Api>[
+          AstHostApi(
+            name: 'Api',
+            methods: <Method>[
+              Method(
+                name: 'echo',
+                location: ApiLocation.host,
+                parameters: <Parameter>[
+                  Parameter(
+                    name: 'numbers',
+                    type: TypeDeclaration(
+                      baseName: 'Numbers',
+                      isNullable: false,
+                      associatedClass: numbers,
+                    ),
+                  ),
+                ],
+                returnType: TypeDeclaration(
+                  baseName: 'Numbers',
+                  isNullable: false,
+                  associatedClass: numbers,
+                ),
+              ),
+            ],
+          ),
+        ],
+        classes: <Class>[numbers],
+        enums: <Enum>[],
+      );
+      final sink = StringBuffer();
+      const SwiftGenerator().generate(
+        const InternalSwiftOptions(swiftOut: '', useFfi: true),
+        root,
+        sink,
+        dartPackageName: DEFAULT_PACKAGE_NAME,
+      );
+      final code = sink.toString();
+      // Swift represents both `List<int>` and `Int64List` as `[Int64]`.
+      expect(code, contains('mutating func writeNumbers(_ value: Numbers)'));
+      expect(
+        code,
+        contains('mutating func writeTypedData<T>(_ type: UInt8, _ array: [T], alignment: Int)'),
+      );
+      expect(
+        code,
+        contains('mutating func writeTypedData<T>(_ type: UInt8, _ array: [T]?, alignment: Int)'),
+      );
+      expect(code, contains('writeList(value.ints)'));
+      expect(
+        code,
+        contains('writeTypedData(PigeonInteropCodec.typeInt64List, value.longs, alignment: 8)'),
+      );
+      expect(code, isNot(matches(RegExp(r'writeTypedData\(\d'))));
+      expect(code, contains(r'writeList(value.nestedInts) { $0.writeList($1) }'));
+      expect(code, contains('ints: read([Int64].self)'));
+      expect(code, contains('longs: read([Int64]?.self)'));
+    });
+
+    test('codec encodes custom type tags >= 125 with extended 255 tag byte', () {
+      final classes = List<Class>.generate(
+        127,
+        (int index) => Class(
+          name: 'Class$index',
+          fields: <NamedType>[NamedType(name: 'value', type: intType)],
+        ),
+      );
+      final Class lastClass = classes.last;
+      final lastClassType = TypeDeclaration(
+        baseName: lastClass.name,
+        isNullable: false,
+        associatedClass: lastClass,
+      );
+      final root = Root(
+        apis: <Api>[
+          AstHostApi(
+            name: 'Api',
+            methods: <Method>[
+              Method(
+                name: 'echo',
+                location: ApiLocation.host,
+                parameters: <Parameter>[Parameter(name: 'item', type: lastClassType)],
+                returnType: lastClassType,
+              ),
+            ],
+          ),
+        ],
+        classes: classes,
+        enums: <Enum>[],
+      );
+      final sink = StringBuffer();
+      const SwiftGenerator().generate(
+        const InternalSwiftOptions(swiftOut: '', useFfi: true),
+        root,
+        sink,
+        dartPackageName: DEFAULT_PACKAGE_NAME,
+      );
+      final code = sink.toString();
+      expect(code, contains('writeByte(255)'));
+      expect(code, contains('writeValue(Int64(0))'));
+      expect(code, contains('case 255:'));
+      expect(code, contains('switch read(Int64.self) {'));
+      expect(code, contains('return readClass126()'));
+    });
+
+    test('objects transport keeps the object graph bridges', () {
+      final String code = generate(hybrid: false);
+      expect(code, isNot(contains('PigeonInteropCodec')));
+      expect(
+        code,
+        contains(
+          '@objc func echoData(count countArg: Int64, data dataArg: DataBridge?, wrappedError: PigeonError) -> DataBridge? {',
+        ),
+      );
+    });
+  });
+
+  group('HostApi Stream<T>', () {
+    test(
+      'generates non-throwing AsyncThrowingStream<T, Error> and @asyncCallback sink handlers',
+      () {
+        final root = Root(
+          apis: <Api>[
+            AstHostApi(
+              name: 'SensorApi',
+              methods: <Method>[
+                Method(
+                  name: 'readings',
+                  location: ApiLocation.host,
+                  isStream: true,
+                  swiftFunction: 'readings(every:)',
+                  parameters: <Parameter>[
+                    Parameter(
+                      name: 'intervalMs',
+                      type: const TypeDeclaration(baseName: 'int', isNullable: false),
+                    ),
+                  ],
+                  returnType: const TypeDeclaration(baseName: 'double', isNullable: false),
+                ),
+                Method(
+                  name: 'rawEvents',
+                  location: ApiLocation.host,
+                  isStream: true,
+                  isAsynchronousCallback: true,
+                  parameters: <Parameter>[],
+                  returnType: const TypeDeclaration(baseName: 'String', isNullable: true),
+                ),
+              ],
+            ),
+          ],
+          classes: <Class>[],
+          enums: <Enum>[],
+          containsHostApi: true,
+        );
+        final sink = StringBuffer();
+        const SwiftGenerator().generate(
+          const InternalSwiftOptions(
+            swiftOut: 'Sensor.g.swift',
+            fileSpecificClassNameComponent: 'Sensor',
+          ),
+          root,
+          sink,
+          dartPackageName: DEFAULT_PACKAGE_NAME,
+        );
+        final code = sink.toString();
+        expect(
+          code,
+          contains('func readings(every intervalMs: Int64) -> AsyncThrowingStream<Double, Error>'),
+        );
+        expect(
+          code,
+          contains('func rawEvents(sink: SensorPigeonEventSink<String?>) -> (() -> Void)?'),
+        );
+        expect(
+          code,
+          contains('private final class SensorPigeonStreamRegistry: @unchecked Sendable'),
+        );
+        expect(
+          code,
+          contains('private final class SensorPigeonStreamBox<Element>: @unchecked Sendable'),
+        );
+        expect(
+          code,
+          contains('private final class SensorPigeonStreamTaskHandle: @unchecked Sendable'),
+        );
+        expect(code, contains('NSMapTable<AnyObject, NSNumber>'));
+        expect(code, contains('static let dataFrameKind: Int64 = 0'));
+        expect(code, contains('static let errorFrameKind: Int64 = 1'));
+        expect(code, contains('static let doneFrameKind: Int64 = 2'));
+        expect(code, contains('class SensorPigeonEventSink<ReturnType>: @unchecked Sendable'));
+        expect(code, contains('func setUpControlChannel('));
+        expect(code, contains('func collectStream<Element>('));
+        expect(code, contains('func listenCallback<Element>('));
+        expect(
+          code,
+          contains('cancelAll(messenger: binaryMessenger, channelName: eventsChannelName)'),
+        );
+        expect(code, contains('let task = Task { @MainActor in'));
+        expect(code, contains('taskHandle.attach(task)'));
+        expect(code, contains('func sendOnMain(_ message: [Any?]) -> Bool'));
+        expect(code, contains('guard !Task.isCancelled, channelBox.sendOnMain('));
+        expect(code, contains('closeAfterSend: true'));
+        expect(code, contains('token: UInt64'));
+        expect(code, contains('guard action == "listen" else {'));
+        expect(code, isNot(contains('isActive(')));
+      },
+    );
+
+    test('AsyncThrowingStream-only HostApi omits PigeonEventSink and PigeonMessageBox', () {
+      final root = Root(
+        apis: <Api>[
+          AstHostApi(
+            name: 'StreamOnlyApi',
+            methods: <Method>[
+              Method(
+                name: 'ticks',
+                location: ApiLocation.host,
+                isStream: true,
+                parameters: <Parameter>[],
+                returnType: const TypeDeclaration(baseName: 'int', isNullable: false),
+              ),
+            ],
+          ),
+        ],
+        classes: <Class>[],
+        enums: <Enum>[],
+        containsHostApi: true,
+      );
+      final sink = StringBuffer();
+      const SwiftGenerator().generate(
+        const InternalSwiftOptions(
+          swiftOut: 'StreamOnly.g.swift',
+          fileSpecificClassNameComponent: 'StreamOnly',
+        ),
+        root,
+        sink,
+        dartPackageName: DEFAULT_PACKAGE_NAME,
+      );
+      final code = sink.toString();
+      expect(code, contains('StreamOnlyPigeonStreamBox'));
+      expect(code, contains('StreamOnlyPigeonStreamTaskHandle'));
+      expect(code, isNot(contains('PigeonEventSink')));
+      expect(code, isNot(contains('PigeonMessageBox')));
+      expect(code, isNot(contains('func send(_ message: [Any?]')));
+    });
+
+    test(
+      '@asyncCallback-only HostApi omits PigeonStreamBox and supports @SwiftFunction and events name',
+      () {
+        final root = Root(
+          apis: <Api>[
+            AstHostApi(
+              name: 'CallbackOnlyApi',
+              methods: <Method>[
+                Method(
+                  name: 'events',
+                  location: ApiLocation.host,
+                  isStream: true,
+                  isAsynchronousCallback: true,
+                  swiftFunction: 'listenEvents(for:)',
+                  parameters: <Parameter>[
+                    Parameter(
+                      name: 'topic',
+                      type: const TypeDeclaration(baseName: 'String', isNullable: false),
+                    ),
+                  ],
+                  returnType: const TypeDeclaration(baseName: 'String', isNullable: false),
+                ),
+              ],
+            ),
+          ],
+          classes: <Class>[],
+          enums: <Enum>[],
+          containsHostApi: true,
+        );
+        final sink = StringBuffer();
+        const SwiftGenerator().generate(
+          const InternalSwiftOptions(
+            swiftOut: 'CallbackOnly.g.swift',
+            fileSpecificClassNameComponent: 'CallbackOnly',
+          ),
+          root,
+          sink,
+          dartPackageName: DEFAULT_PACKAGE_NAME,
+        );
+        final code = sink.toString();
+        expect(code, contains('CallbackOnlyPigeonEventSink'));
+        expect(code, contains('CallbackOnlyPigeonMessageBox'));
+        expect(
+          code,
+          contains(
+            'func listenEvents(for topic: String, sink: CallbackOnlyPigeonEventSink<String>) -> (() -> Void)?',
+          ),
+        );
+        expect(code, contains('api.listenEvents(for: topicArg, sink: sink)'));
+        expect(code, contains('streamRegistry.setUpCallbackChannel('));
+        expect(code, contains('controlChannel.setMessageHandler { message, reply in'));
+        expect(code, contains('self.listenCallback('));
+        expect(code, isNot(contains('PigeonStreamBox')));
+        expect(code, isNot(contains('PigeonStreamTaskHandle')));
+        expect(code, isNot(contains('func sendOnMain(')));
+      },
+    );
+
+    test(
+      'nullable Map with enum key/value omits force-unwrap across Stream, HostApi, and FlutterApi',
+      () {
+        final colorEnum = Enum(
+          name: 'Color',
+          members: <EnumMember>[
+            EnumMember(name: 'red'),
+            EnumMember(name: 'blue'),
+          ],
+        );
+        final nullableEnumMapType = TypeDeclaration(
+          baseName: 'Map',
+          isNullable: true,
+          typeArguments: <TypeDeclaration>[
+            TypeDeclaration(baseName: 'Color', isNullable: true, associatedEnum: colorEnum),
+            const TypeDeclaration(baseName: 'String', isNullable: true),
+          ],
+        );
+        final nonNullEnumMapType = TypeDeclaration(
+          baseName: 'Map',
+          isNullable: false,
+          typeArguments: <TypeDeclaration>[
+            TypeDeclaration(baseName: 'Color', isNullable: true, associatedEnum: colorEnum),
+            const TypeDeclaration(baseName: 'String', isNullable: true),
+          ],
+        );
+        final root = Root(
+          apis: <Api>[
+            AstHostApi(
+              name: 'FilterHostApi',
+              methods: <Method>[
+                Method(
+                  name: 'watch',
+                  location: ApiLocation.host,
+                  isStream: true,
+                  parameters: <Parameter>[
+                    Parameter(name: 'filter', type: nullableEnumMapType),
+                    Parameter(name: 'requiredFilter', type: nonNullEnumMapType),
+                  ],
+                  returnType: const TypeDeclaration(baseName: 'int', isNullable: false),
+                ),
+                Method(
+                  name: 'echoFilter',
+                  location: ApiLocation.host,
+                  parameters: <Parameter>[Parameter(name: 'filter', type: nullableEnumMapType)],
+                  returnType: nullableEnumMapType,
+                ),
+              ],
+            ),
+            AstFlutterApi(
+              name: 'FilterFlutterApi',
+              methods: <Method>[
+                Method(
+                  name: 'echoFilter',
+                  location: ApiLocation.flutter,
+                  parameters: <Parameter>[Parameter(name: 'filter', type: nullableEnumMapType)],
+                  returnType: nullableEnumMapType,
+                ),
+              ],
+            ),
+          ],
+          classes: <Class>[],
+          enums: <Enum>[colorEnum],
+          containsHostApi: true,
+          containsFlutterApi: true,
+        );
+        final sink = StringBuffer();
+        const SwiftGenerator().generate(
+          const InternalSwiftOptions(
+            swiftOut: 'Filter.g.swift',
+            fileSpecificClassNameComponent: 'Filter',
+          ),
+          root,
+          sink,
+          dartPackageName: DEFAULT_PACKAGE_NAME,
+        );
+        final code = sink.toString();
+        expect(
+          code,
+          contains('return api.watch(filter: filterArg, requiredFilter: requiredFilterArg!)'),
+        );
+        expect(code, contains('let result = try api.echoFilter(filter: filterArg)'));
+        expect(code, isNot(contains('filterArg!')));
+        expect(code, contains('continuation.resume(returning: result)'));
+        expect(code, isNot(contains('continuation.resume(returning: result!)')));
+      },
+    );
+
+    test('generates multiple @HostApi protocols with colliding Stream method names', () {
+      final root = Root(
+        apis: <Api>[
+          AstHostApi(
+            name: 'FirstStreamApi',
+            methods: <Method>[
+              Method(
+                name: 'watch',
+                location: ApiLocation.host,
+                isStream: true,
+                parameters: <Parameter>[],
+                returnType: const TypeDeclaration(baseName: 'int', isNullable: false),
+              ),
+            ],
+          ),
+          AstHostApi(
+            name: 'SecondStreamApi',
+            methods: <Method>[
+              Method(
+                name: 'watch',
+                location: ApiLocation.host,
+                isStream: true,
+                isAsynchronousCallback: true,
+                parameters: <Parameter>[],
+                returnType: const TypeDeclaration(baseName: 'String', isNullable: false),
+              ),
+            ],
+          ),
+        ],
+        classes: <Class>[],
+        enums: <Enum>[],
+        containsHostApi: true,
+      );
+      final sink = StringBuffer();
+      const SwiftGenerator().generate(
+        const InternalSwiftOptions(
+          swiftOut: 'MultiStreams.g.swift',
+          fileSpecificClassNameComponent: 'MultiStreams',
+        ),
+        root,
+        sink,
+        dartPackageName: DEFAULT_PACKAGE_NAME,
+      );
+      final code = sink.toString();
+      expect(code, contains('protocol FirstStreamApi {'));
+      expect(code, contains('protocol SecondStreamApi {'));
+      expect(code, contains('func watch() -> AsyncThrowingStream<Int64, Error>'));
+      expect(
+        code,
+        contains('func watch(sink: MultiStreamsPigeonEventSink<String>) -> (() -> Void)?'),
+      );
+      expect(
+        code,
+        contains('final class MultiStreamsPigeonEventSink<ReturnType>: @unchecked Sendable'),
+      );
+      expect(code, contains('dev.flutter.pigeon.$DEFAULT_PACKAGE_NAME.FirstStreamApi.watch'));
+      expect(code, contains('dev.flutter.pigeon.$DEFAULT_PACKAGE_NAME.SecondStreamApi.watch'));
+      expect('class MultiStreamsPigeonStreamRegistry'.allMatches(code).length, 1);
+      expect('class MultiStreamsPigeonEventSink'.allMatches(code).length, 1);
+    });
+  });
+
+  group('accessLevel (fork)', () {
+    const intType = TypeDeclaration(baseName: 'int', isNullable: false);
+    const voidType = TypeDeclaration.voidDeclaration();
+
+    Root createRoot() {
+      final shape = Class(name: 'Shape', fields: <NamedType>[], isSealed: true);
+      final circle = Class(
+        name: 'Circle',
+        superClassName: 'Shape',
+        superClass: shape,
+        fields: <NamedType>[NamedType(name: 'radius', type: intType)],
+      );
+      shape.children = <Class>[circle];
+
+      AstProxyApi proxyApi(String name, {List<Method> methods = const <Method>[]}) => AstProxyApi(
+        name: name,
+        constructors: <Constructor>[],
+        fields: <ApiField>[],
+        methods: methods,
+      );
+
+      return Root(
+        containsHostApi: true,
+        containsFlutterApi: true,
+        containsProxyApi: true,
+        enums: <Enum>[
+          Enum(
+            name: 'Color',
+            members: <EnumMember>[EnumMember(name: 'red')],
+          ),
+        ],
+        classes: <Class>[
+          Class(
+            name: 'Point',
+            fields: <NamedType>[
+              NamedType(name: 'x', type: intType),
+              NamedType(
+                name: 'label',
+                type: const TypeDeclaration(baseName: 'String', isNullable: true),
+              ),
+            ],
+          ),
+          Class(name: 'Empty', fields: <NamedType>[]),
+          Class(
+            name: 'Reference',
+            isSwiftClass: true,
+            fields: <NamedType>[NamedType(name: 'id', type: intType)],
+          ),
+          shape,
+          circle,
+        ],
+        apis: <Api>[
+          AstHostApi(
+            name: 'Api',
+            methods: <Method>[
+              Method(
+                name: 'doSync',
+                location: ApiLocation.host,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+              Method(
+                name: 'doAsync',
+                location: ApiLocation.host,
+                isAsynchronous: true,
+                parameters: <Parameter>[],
+                returnType: intType,
+              ),
+              Method(
+                name: 'watchCb',
+                location: ApiLocation.host,
+                isStream: true,
+                isAsynchronousCallback: true,
+                parameters: <Parameter>[],
+                returnType: intType,
+              ),
+              Method(
+                name: 'watch',
+                location: ApiLocation.host,
+                isStream: true,
+                parameters: <Parameter>[],
+                returnType: intType,
+              ),
+            ],
+          ),
+          AstFlutterApi(
+            name: 'Callbacks',
+            methods: <Method>[
+              Method(
+                name: 'ping',
+                location: ApiLocation.flutter,
+                isAsynchronous: true,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+              Method(
+                name: 'pingCb',
+                location: ApiLocation.flutter,
+                isAsynchronous: true,
+                isAsynchronousCallback: true,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+            ],
+          ),
+          // Only an API with nothing to implement gets an open delegate class
+          // and a default registrar delegate implementation.
+          proxyApi('Plain'),
+          proxyApi(
+            'Widget',
+            methods: <Method>[
+              Method(
+                name: 'doWork',
+                location: ApiLocation.host,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+              Method(
+                name: 'onEvent',
+                location: ApiLocation.flutter,
+                isRequired: false,
+                parameters: <Parameter>[],
+                returnType: voidType,
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+
+    String generate(Root root, {String? accessLevel}) {
+      final sink = StringBuffer();
+      const SwiftGenerator().generate(
+        InternalSwiftOptions(
+          swiftOut: 'Messages.g.swift',
+          fileSpecificClassNameComponent: 'Messages',
+          accessLevel: accessLevel,
+        ),
+        root,
+        sink,
+        dartPackageName: DEFAULT_PACKAGE_NAME,
+      );
+      return sink.toString();
+    }
+
+    /// Returns the bodies of all declarations whose first line matches [header].
+    List<String> blockBodies(String code, RegExp header) {
+      final List<String> lines = code.split('\n');
+      final bodies = <String>[];
+      for (var start = 0; start < lines.length; start++) {
+        if (!header.hasMatch(lines[start])) {
+          continue;
+        }
+        final String indentation = RegExp('^ *').stringMatch(lines[start])!;
+        final int end = lines.indexOf('$indentation}', start + 1);
+        expect(end, isNot(-1), reason: 'Unterminated block: ${lines[start]}');
+        bodies.add(lines.sublist(start + 1, end).join('\n'));
+      }
+      return bodies;
+    }
+
+    late String code;
+    late String codeOff;
+
+    setUpAll(() {
+      code = generate(createRoot(), accessLevel: 'public');
+      codeOff = generate(createRoot());
+    });
+
+    test('enums, data classes and sealed protocols are public', () {
+      expect(code, contains('public enum Color: Int, CaseIterable'));
+      expect(code, contains('public struct Point'));
+      expect(code, contains('public var x: Int64'));
+      expect(
+        code,
+        contains(
+          '  public init(\n'
+          '    x: Int64,\n'
+          '    label: String? = nil\n'
+          '  ) {\n'
+          '    self.x = x\n'
+          '    self.label = label\n'
+          '  }\n',
+        ),
+      );
+      expect(code, contains('public static func == (lhs: Point, rhs: Point)'));
+      expect(code, contains('public func hash(into hasher: inout Hasher)'));
+      expect(code, contains('public class Reference'));
+      expect(code, contains('public protocol Shape'));
+      expect(code, contains('public struct Circle: Shape'));
+    });
+
+    test('a Swift class gets exactly one init', () {
+      final String body = blockBodies(code, RegExp('^public class Reference')).single;
+      expect('init('.allMatches(body), hasLength(1));
+      expect(body, contains('public init(\n'));
+    });
+
+    test('empty data class gets a public init', () {
+      expect(code, contains('public struct Empty'));
+      expect(
+        blockBodies(code, RegExp('^public struct Empty')).single,
+        contains('public init() {}'),
+      );
+    });
+
+    test('FlutterApi is public and puts public after @MainActor', () {
+      expect(code, contains('public protocol CallbacksProtocol'));
+      expect(code, contains('public class Callbacks: CallbacksProtocol'));
+      expect(code, contains('public init(binaryMessenger: FlutterBinaryMessenger'));
+      expect(code, contains('@MainActor public func ping('));
+      expect(code, isNot(contains('public @MainActor')));
+      expect(code, contains('public func pingCb(completion:'));
+    });
+
+    test('HostApi setup and stream sink are public', () {
+      expect(code, contains('public protocol Api '));
+      expect(code, contains('public class ApiSetup'));
+      expect(code, contains('public static func setUp('));
+      final String sink = blockBodies(
+        code,
+        RegExp(r'^public final class MessagesPigeonEventSink<'),
+      ).single;
+      expect(sink, contains('  public func success('));
+      expect(sink, contains('  public func error('));
+      expect(sink, contains('  public func endOfStream('));
+      expect(sink, contains('  fileprivate init('));
+    });
+
+    test('error class is public', () {
+      final String body = blockBodies(
+        code,
+        RegExp('^public final class PigeonError: Error'),
+      ).single;
+      expect(body, contains('public let code: String'));
+      expect(body, contains('public let message: String?'));
+      expect(body, contains('public let details: Sendable?'));
+      expect(body, contains('public init(code: String'));
+      expect(body, contains('public var localizedDescription: String'));
+    });
+
+    test('ProxyApi declarations are public', () {
+      expect(code, contains('public protocol PigeonApiDelegateWidget'));
+      expect(code, contains('public protocol PigeonApiProtocolWidget'));
+      final String api = blockBodies(code, RegExp('^public final class PigeonApiWidget:')).single;
+      expect(api, contains('  public init(pigeonRegistrar:'));
+      expect(api, contains('  public func onEvent('));
+    });
+
+    test('open ProxyApi delegates are not also public and can be constructed', () {
+      expect(code, isNot(contains(RegExp('public +open|open +public'))));
+      expect(
+        blockBodies(code, RegExp('^open class PigeonApiDelegatePlain ')).single,
+        contains('public init() {}'),
+      );
+    });
+
+    test('ProxyApi registrar and its delegate are public', () {
+      expect(code, contains('public protocol MessagesPigeonProxyApiDelegate'));
+      expect(
+        blockBodies(code, RegExp('^extension MessagesPigeonProxyApiDelegate ')).single,
+        contains('public func pigeonApiPlain('),
+      );
+      final String registrar = blockBodies(
+        code,
+        RegExp('^open class MessagesPigeonProxyApiRegistrar '),
+      ).single;
+      expect(registrar, contains('  public init(binaryMessenger:'));
+      expect(registrar, contains('  public func setUp()'));
+      expect(registrar, contains('  public func tearDown()'));
+    });
+
+    test('internals stay unpublished', () {
+      expect(code, contains(RegExp(r'^class \w*PigeonCodec:', multiLine: true)));
+      expect(
+        code,
+        contains(RegExp('^final class MessagesPigeonInstanceManager ', multiLine: true)),
+      );
+      expect(code, contains(RegExp('^ +static func setUpMessageHandlers', multiLine: true)));
+      expect(code, contains(RegExp('^ +func removeStrongReference', multiLine: true)));
+      expect(code, contains(RegExp('^ +func pigeonNewInstance', multiLine: true)));
+    });
+
+    test('no declaration has a repeated or conflicting modifier', () {
+      expect(
+        code,
+        isNot(
+          contains(RegExp('public +(public|private|fileprivate)|(private|fileprivate) +public')),
+        ),
+      );
+    });
+
+    test('protocol bodies carry no modifiers', () {
+      final List<String> bodies = blockBodies(code, RegExp(r'^\s*(\w+ )*protocol '));
+      expect(bodies, isNotEmpty);
+      for (final body in bodies) {
+        expect(body, isNot(contains(RegExp(r'\b(public|open|init)\b'))));
+      }
+    });
+
+    test('codec overflow struct is untouched', () {
+      final root = Root(
+        apis: <Api>[],
+        classes: <Class>[],
+        enums: List<Enum>.generate(
+          totalCustomCodecKeysAllowed + 1,
+          (int index) => Enum(
+            name: 'Enum$index',
+            members: <EnumMember>[EnumMember(name: 'one')],
+          ),
+        ),
+      );
+      expect(root.requiresOverflowClass, isTrue);
+      final header = RegExp(r'^private struct PigeonInternalCodecOverflow\b');
+      final String body = blockBodies(generate(root, accessLevel: 'public'), header).single;
+      expect(body, isNot(contains('public ')));
+      expect(body, isNot(contains('private ')));
+      expect(body, isNot(contains('init(')));
+      expect(body, blockBodies(generate(root), header).single);
+    });
+
+    test('accessLevel null emits none of the fork modifiers', () {
+      expect(
+        codeOff,
+        isNot(
+          contains(
+            RegExp(
+              r'public (struct|enum|class|final|protocol|static|init(?!\(finalizerDelegate)|func (?!onDeinit))',
+            ),
+          ),
+        ),
+      );
+      expect(codeOff, isNot(contains('@MainActor public')));
+    });
+
+    test('accessLevel null leaves fields and error properties internal', () {
+      // Upstream itself emits `public var description`, `public var
+      // ignoreCallsToDart` and top-level `public let` constants, so those are
+      // excluded; anything else is a leaked fork modifier.
+      expect(codeOff, isNot(contains(RegExp(r'public var (?!description\b|ignoreCallsToDart\b)'))));
+      expect(codeOff, isNot(contains(RegExp(r'^[ \t]+public let ', multiLine: true))));
+      expect(codeOff, contains('  let code: String'));
+    });
   });
 }

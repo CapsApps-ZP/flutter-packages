@@ -2,7 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import XCTest
+import Flutter
+import Testing
+import UniformTypeIdentifiers
 
 @testable import file_selector_ios
 
@@ -16,70 +18,78 @@ final class TestViewPresenter: ViewPresenter {
   }
 }
 
-class FileSelectorTests: XCTestCase {
-  func testPickerPresents() throws {
-    let plugin = FileSelectorPlugin()
-    let picker = UIDocumentPickerViewController(documentTypes: [], in: UIDocumentPickerMode.import)
+final class StubViewPresenterProvider: ViewPresenterProvider {
+  var viewPresenter: ViewPresenter?
+
+  init(viewPresenter: ViewPresenter?) {
+    self.viewPresenter = viewPresenter
+  }
+}
+
+@Suite @MainActor struct FileSelectorTests {
+  @Test func pickerPresents() throws {
     let presenter = TestViewPresenter()
+    let plugin = FileSelectorPlugin(
+      viewPresenterProvider: StubViewPresenterProvider(viewPresenter: presenter))
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
     plugin.documentPickerViewControllerOverride = picker
-    plugin.viewPresenterOverride = presenter
 
     plugin.openFile(
       config: FileSelectorConfig(utis: [], allowMultiSelection: false)
     ) { _ in }
 
-    XCTAssertEqual(plugin.pendingCompletions.count, 1)
-    XCTAssertTrue(picker.delegate === plugin.pendingCompletions.first)
-    XCTAssertTrue(presenter.presentedController === picker)
+    #expect(plugin.pendingCompletions.count == 1)
+    #expect(picker.delegate === plugin.pendingCompletions.first)
+    #expect(presenter.presentedController === picker)
   }
 
-  func testReturnsPickedFiles() throws {
-    let plugin = FileSelectorPlugin()
-    let picker = UIDocumentPickerViewController(documentTypes: [], in: UIDocumentPickerMode.import)
+  @Test func returnsPickedFiles() async throws {
+    let plugin = FileSelectorPlugin(
+      viewPresenterProvider: StubViewPresenterProvider(viewPresenter: TestViewPresenter()))
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
     plugin.documentPickerViewControllerOverride = picker
-    plugin.viewPresenterOverride = TestViewPresenter()
-    let completionWasCalled = expectation(description: "completion")
 
-    plugin.openFile(
-      config: FileSelectorConfig(utis: [], allowMultiSelection: false)
-    ) { result in
-      switch result {
-      case .success(let paths):
-        XCTAssertEqual(paths, ["/file1.txt", "/file2.txt"])
-      case .failure(let error):
-        XCTFail("\(error)")
+    try await confirmation("completion") { completionWasCalled in
+      plugin.openFile(
+        config: FileSelectorConfig(utis: [], allowMultiSelection: false)
+      ) { result in
+        switch result {
+        case .success(let paths):
+          #expect(paths == ["/file1.txt", "/file2.txt"])
+        case .failure(let error):
+          Issue.record("\(error)")
+        }
+        completionWasCalled()
       }
-      completionWasCalled.fulfill()
+      let pendingCompletion = try #require(plugin.pendingCompletions.first)
+      pendingCompletion.documentPicker(
+        picker,
+        didPickDocumentsAt: [URL(string: "file:///file1.txt")!, URL(string: "file:///file2.txt")!])
     }
-    plugin.pendingCompletions.first!.documentPicker(
-      picker,
-      didPickDocumentsAt: [URL(string: "file:///file1.txt")!, URL(string: "file:///file2.txt")!])
-
-    waitForExpectations(timeout: 30.0)
-    XCTAssertTrue(plugin.pendingCompletions.isEmpty)
+    #expect(plugin.pendingCompletions.isEmpty)
   }
 
-  func testCancellingPickerReturnsEmptyList() throws {
-    let plugin = FileSelectorPlugin()
-    let picker = UIDocumentPickerViewController(documentTypes: [], in: UIDocumentPickerMode.import)
+  @Test func cancellingPickerReturnsEmptyList() async throws {
+    let plugin = FileSelectorPlugin(
+      viewPresenterProvider: StubViewPresenterProvider(viewPresenter: TestViewPresenter()))
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
     plugin.documentPickerViewControllerOverride = picker
-    plugin.viewPresenterOverride = TestViewPresenter()
-    let completionWasCalled = expectation(description: "completion")
 
-    plugin.openFile(
-      config: FileSelectorConfig(utis: [], allowMultiSelection: false)
-    ) { result in
-      switch result {
-      case .success(let paths):
-        XCTAssertEqual(paths.count, 0)
-      case .failure(let error):
-        XCTFail("\(error)")
+    try await confirmation("completion") { completionWasCalled in
+      plugin.openFile(
+        config: FileSelectorConfig(utis: [], allowMultiSelection: false)
+      ) { result in
+        switch result {
+        case .success(let paths):
+          #expect(paths.count == 0)
+        case .failure(let error):
+          Issue.record("\(error)")
+        }
+        completionWasCalled()
       }
-      completionWasCalled.fulfill()
+      let pendingCompletion = try #require(plugin.pendingCompletions.first)
+      pendingCompletion.documentPickerWasCancelled(picker)
     }
-    plugin.pendingCompletions.first!.documentPickerWasCancelled(picker)
-
-    waitForExpectations(timeout: 30.0)
-    XCTAssertTrue(plugin.pendingCompletions.isEmpty)
+    #expect(plugin.pendingCompletions.isEmpty)
   }
 }

@@ -19,6 +19,7 @@ class _ExampleFlutterApi implements MessageFlutterApi {
     return aString ?? '';
   }
 }
+
 // #enddocregion main-dart-flutter
 
 void main() {
@@ -74,10 +75,10 @@ class _MyHomePageState extends State<MyHomePage> {
   /// Sends message through host api using `MessageData` class
   /// and api `sendMessage` method.
   Future<bool> sendMessage(String messageText) {
-    final MessageData message = MessageData(
+    final message = MessageData(
       code: Code.one,
       data: <String, String>{'header': 'this is a header'},
-      description: 'uri text',
+      messageDescription: 'uri text',
     );
     try {
       return _api.sendMessage(message);
@@ -86,11 +87,14 @@ class _MyHomePageState extends State<MyHomePage> {
       return Future<bool>(() => true);
     }
   }
+
   // #enddocregion main-dart
 
   // #docregion main-dart-event
+  final EventStreamHostApi _eventStreamApi = EventStreamHostApi();
+
   Stream<String> getEventStream() async* {
-    final Stream<PlatformEvent> events = streamEvents();
+    final Stream<PlatformEvent> events = _eventStreamApi.streamEvents();
     await for (final PlatformEvent event in events) {
       switch (event) {
         case IntEvent():
@@ -102,7 +106,10 @@ class _MyHomePageState extends State<MyHomePage> {
       }
     }
   }
+
   // #enddocregion main-dart-event
+
+  late final Stream<String> _eventStream = getEventStream();
 
   @override
   void initState() {
@@ -136,11 +143,8 @@ class _MyHomePageState extends State<MyHomePage> {
             if (_hostCallResult == null) const CircularProgressIndicator(),
             if (Platform.isAndroid || Platform.isIOS)
               StreamBuilder<String>(
-                stream: getEventStream(),
-                builder: (
-                  BuildContext context,
-                  AsyncSnapshot<String> snapshot,
-                ) {
+                stream: _eventStream,
+                builder: (BuildContext context, AsyncSnapshot<String> snapshot) {
                   if (snapshot.hasData) {
                     return Text(snapshot.data ?? '');
                   } else {

@@ -2,10 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router_examples/redirection.dart' as example;
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   testWidgets('example works', (WidgetTester tester) async {
@@ -13,9 +13,7 @@ void main() {
     expect(find.text('Login'), findsOneWidget);
 
     // Directly set the url to the home page.
-    Map<String, dynamic> testRouteInformation = <String, dynamic>{
-      'location': '/',
-    };
+    var testRouteInformation = <String, dynamic>{'location': '/'};
     ByteData message = const JSONMethodCodec().encodeMethodCall(
       MethodCall('pushRouteInformation', testRouteInformation),
     );

@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'infinite_table.dart';
 import 'merged_table.dart';
@@ -56,38 +56,27 @@ class _TableExplorerState extends State<TableExplorer> {
       child: Row(
         children: <Widget>[
           const Spacer(),
-          Radio<TableType>(
-            value: TableType.simple,
+          RadioGroup<TableType>(
             groupValue: _currentExample,
             onChanged: (TableType? value) {
-              setState(() {
-                _currentExample = value!;
-              });
+              if (value == null) {
+                return;
+              }
+              setState(() => _currentExample = value);
             },
+            child: Row(
+              children: <Widget>[
+                const Radio<TableType>(value: TableType.simple),
+                const Text('Simple'),
+                _spacer,
+                const Radio<TableType>(value: TableType.merged),
+                const Text('Merged'),
+                _spacer,
+                const Radio<TableType>(value: TableType.infinite),
+                const Text('Infinite'),
+              ],
+            ),
           ),
-          const Text('Simple'),
-          _spacer,
-          Radio<TableType>(
-            value: TableType.merged,
-            groupValue: _currentExample,
-            onChanged: (TableType? value) {
-              setState(() {
-                _currentExample = value!;
-              });
-            },
-          ),
-          const Text('Merged'),
-          _spacer,
-          Radio<TableType>(
-            value: TableType.infinite,
-            groupValue: _currentExample,
-            onChanged: (TableType? value) {
-              setState(() {
-                _currentExample = value!;
-              });
-            },
-          ),
-          const Text('Infinite'),
           const Spacer(),
         ],
       ),
@@ -101,10 +90,7 @@ class _TableExplorerState extends State<TableExplorer> {
         title: Text(_getTitle()),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(50),
-          child: Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: _getRadioRow(),
-          ),
+          child: Padding(padding: const EdgeInsets.all(8.0), child: _getRadioRow()),
         ),
       ),
       body: _getTable(),

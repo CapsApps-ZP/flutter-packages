@@ -1,6 +1,26 @@
-## NEXT
+## 0.9.5+2
 
-* Updates minimum supported SDK version to Flutter 3.29/Dart 3.7.
+* Updates minimum supported SDK version to Flutter 3.47/Dart 3.13.
+* Updates minimum macOS version to 12.
+* Removes the macOS 10.15 code path that used the deprecated `allowedFileTypes` property.
+
+## 0.9.5+1
+
+* Updates pigeon dev_dependency to ^27.3.2 for analyzer 14 compatibility.
+* Updates minimum supported SDK version to Flutter 3.38/Dart 3.10.
+
+## 0.9.5
+
+* Adds `getDirectoryPathWithOptions` and `getDirectoryPathsWithOptions` implementations.
+
+## 0.9.4+6
+
+* Updates to Pigeon 26.
+
+## 0.9.4+5
+
+* Updates minimum supported version to macOS 10.15.
+* Updates minimum supported SDK version to Flutter 3.35/Dart 3.9.
 
 ## 0.9.4+4
 

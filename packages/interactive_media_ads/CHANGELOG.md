@@ -1,3 +1,88 @@
+## 0.3.0+18
+
+* Fixes unit test compilation when the Android build uses AGP's built-in Kotlin support.
+* Updates minimum supported SDK version to Flutter 3.41/Dart 3.11.
+
+## 0.3.0+17
+
+* Updates pigeon dev_dependency to ^27.3.2 for analyzer 14 compatibility.
+
+## 0.3.0+16
+
+* Bumps the androidx group across 10 directories with 1 update.
+
+## 0.3.0+15
+
+* Migrates to Built-in Kotlin to support AGP 9.
+* Updates minimum supported SDK version to Flutter 3.44/Dart 3.12.
+
+## 0.3.0+14
+
+* Updates README to use Kotlin gradle rather than Groovy.
+
+## 0.3.0+13
+
+* Updates build files from Groovy to Kotlin.
+
+## 0.3.0+12
+
+* Bumps `androidx.core:core-ktx` from 1.13.0 to 1.18.0.
+
+## 0.3.0+11
+
+* Updates `README` to recommend that a single `AdsLoader` should be used per page not for the entire
+  application.
+
+## 0.3.0+10
+
+* Bumps `com.google.ads.interactivemedia.v3:interactivemedia` from 3.38.0 to 3.39.0.
+
+## 0.3.0+9
+
+* Bumps kotlin_version to 2.3.0.
+
+## 0.3.0+8
+
+* Removes internal native library Dart proxy.
+
+## 0.3.0+7
+
+* Bumps kotlin_version to 2.2.21.
+
+## 0.3.0+6
+
+* Bumps com.android.tools.build:gradle from 8.12.1 to 8.13.1.
+
+## 0.3.0+5
+
+* Updates to Pigeon 26.
+
+## 0.3.0+4
+
+* Sets a maximum version on the `GoogleInteractiveMediaAds` dependency to avoid
+  breaking iOS 13-14 support.
+
+## 0.3.0+3
+
+* Bumps `com.google.ads.interactivemedia.v3:interactivemedia` from 3.37.0 to 3.38.0.
+
+## 0.3.0+2
+
+* Updates minimum supported version to iOS 13.
+* Updates minimum supported SDK version to Flutter 3.35/Dart 3.9.
+
+## 0.3.0+1
+
+* Updates Java compatibility version to 17 and minimum supported SDK version to Flutter 3.35/Dart 3.9.
+
+## 0.3.0
+
+* Bumps `com.google.ads.interactivemedia.v3:interactivemedia` from 3.36.0 to 3.37.0.
+* **Breaking Change** Adds app desugaring as a requirement for Android apps. Apps without desugaring
+  enabled won't build with the current or future IMA versions. To enable app desugaring, see
+  `README.md`.
+* **Breaking Change** Updates `AdsRequest.adTagUrl` to return `null` when an ad tag is not set.
+
 ## 0.2.8+1
 
 * Resolves Gradle 9 deprecations.

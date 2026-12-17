@@ -4,22 +4,21 @@
 
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
-import 'messages.g.dart';
+import 'messages.g.dart' hide videoEvents;
+import 'messages.g.dart' as pigeon show videoEvents;
 import 'platform_view_player.dart';
-
-/// The string to append a player ID to in order to construct the event channel
-/// name for the event channel used to receive player state updates.
-///
-/// Must match the string used to create the EventChannel on the Java side.
-const String _videoEventChannelNameBase = 'flutter.io/videoPlayer/videoEvents';
 
 /// The non-test implementation of `_apiProvider`.
 VideoPlayerInstanceApi _productionApiProvider(int playerId) {
   return VideoPlayerInstanceApi(messageChannelSuffix: playerId.toString());
+}
+
+/// The non-test implementation of `_videoEventStreamProvider`.
+Stream<PlatformVideoEvent> _productionVideoEventStreamProvider(String streamIdentifier) {
+  return pigeon.videoEvents(instanceName: streamIdentifier);
 }
 
 /// An Android implementation of [VideoPlayerPlatform] that uses the
@@ -28,15 +27,19 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
   /// Creates a new Android video player implementation instance.
   AndroidVideoPlayer({
     @visibleForTesting AndroidVideoPlayerApi? pluginApi,
-    @visibleForTesting
-    VideoPlayerInstanceApi Function(int playerId)? playerApiProvider,
+    @visibleForTesting VideoPlayerInstanceApi Function(int playerId)? playerApiProvider,
+    Stream<PlatformVideoEvent> Function(String streamIdentifier)? videoEventStreamProvider,
   }) : _api = pluginApi ?? AndroidVideoPlayerApi(),
-       _playerApiProvider = playerApiProvider ?? _productionApiProvider;
+       _playerApiProvider = playerApiProvider ?? _productionApiProvider,
+       _videoEventStreamProvider = videoEventStreamProvider ?? _productionVideoEventStreamProvider;
 
   final AndroidVideoPlayerApi _api;
   // A method to create VideoPlayerInstanceApi instances, which can be
-  //overridden for testing.
+  // overridden for testing.
   final VideoPlayerInstanceApi Function(int playerId) _playerApiProvider;
+  // A method to create video event stream instances, which can be
+  // overridden for testing.
+  final Stream<PlatformVideoEvent> Function(String streamIdentifier) _videoEventStreamProvider;
 
   final Map<int, _PlayerInstance> _players = <int, _PlayerInstance>{};
 
@@ -53,8 +56,8 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
   @override
   Future<void> dispose(int playerId) async {
     final _PlayerInstance? player = _players.remove(playerId);
-    await _api.dispose(playerId);
     await player?.dispose();
+    await _api.dispose(playerId);
   }
 
   @override
@@ -81,14 +84,9 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
       case DataSourceType.asset:
         final String? asset = dataSource.asset;
         if (asset == null) {
-          throw ArgumentError(
-            '"asset" must be non-null for an asset data source',
-          );
+          throw ArgumentError('"asset" must be non-null for an asset data source');
         }
-        final String key = await _api.getLookupKeyForAsset(
-          asset,
-          dataSource.package,
-        );
+        final String key = await _api.getLookupKeyForAsset(asset, dataSource.package);
         uri = 'asset:///$key';
       case DataSourceType.network:
         uri = dataSource.uri;
@@ -100,20 +98,19 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
     if (uri == null) {
       throw ArgumentError('Unable to construct a video asset from $options');
     }
-    final CreationOptions pigeonCreationOptions = CreationOptions(
+    final pigeonCreationOptions = CreationOptions(
       uri: uri,
       httpHeaders: httpHeaders,
       userAgent: userAgent,
       formatHint: formatHint,
+      backBufferDurationMs: options.videoPlayerOptions?.backBufferDurationMs,
     );
 
     final int playerId;
     final VideoPlayerViewState state;
     switch (options.viewType) {
       case VideoViewType.textureView:
-        final TexturePlayerIds ids = await _api.createForTextureView(
-          pigeonCreationOptions,
-        );
+        final TexturePlayerIds ids = await _api.createForTextureView(pigeonCreationOptions);
         playerId = ids.playerId;
         state = VideoPlayerTextureViewState(textureId: ids.textureId);
       case VideoViewType.platformView:
@@ -129,12 +126,12 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
   String? _userAgentFromHeaders(Map<String, String> httpHeaders) {
     // TODO(stuartmorgan): HTTP headers are case-insensitive, so this should be
     //  adjusted to find any entry where the key has a case-insensitive match.
-    const String userAgentKey = 'User-Agent';
+    const userAgentKey = 'User-Agent';
     // TODO(stuartmorgan): Investigate removing this. The use of a hard-coded
     //  default agent dates back to the original ExoPlayer implementation of the
     //  plugin, but it's not clear why the default isn't null, which would let
     //  ExoPlayer use its own default value.
-    const String defaultUserAgent = 'ExoPlayer';
+    const defaultUserAgent = 'ExoPlayer';
     return httpHeaders[userAgentKey] ?? defaultUserAgent;
   }
 
@@ -143,11 +140,10 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
   @visibleForTesting
   void ensurePlayerInitialized(int playerId, VideoPlayerViewState viewState) {
     _players.putIfAbsent(playerId, () {
-      final String eventChannelName = '$_videoEventChannelNameBase$playerId';
       return _PlayerInstance(
         _playerApiProvider(playerId),
         viewState,
-        eventChannelName: eventChannelName,
+        videoEventStream: _videoEventStreamProvider(playerId.toString()),
       );
     });
   }
@@ -205,9 +201,7 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
     final VideoPlayerViewState viewState = _playerWith(id: playerId).viewState;
 
     return switch (viewState) {
-      VideoPlayerTextureViewState(:final int textureId) => Texture(
-        textureId: textureId,
-      ),
+      VideoPlayerTextureViewState(:final int textureId) => Texture(textureId: textureId),
       VideoPlayerPlatformViewState() => PlatformViewPlayer(playerId: playerId),
     };
   }
@@ -217,14 +211,94 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
     return _api.setMixWithOthers(mixWithOthers);
   }
 
+  @override
+  Future<List<VideoAudioTrack>> getAudioTracks(int playerId) async {
+    final NativeAudioTrackData nativeData = await _playerWith(id: playerId).getAudioTracks();
+    final tracks = <VideoAudioTrack>[];
+
+    // Convert ExoPlayer tracks to VideoAudioTrack
+    if (nativeData.exoPlayerTracks != null) {
+      for (final ExoPlayerAudioTrackData track in nativeData.exoPlayerTracks!) {
+        // Construct a string ID from groupIndex and trackIndex for compatibility
+        final trackId = '${track.groupIndex}_${track.trackIndex}';
+        tracks.add(
+          VideoAudioTrack(
+            id: trackId,
+            label: track.label,
+            language: track.language,
+            isSelected: track.isSelected,
+            bitrate: track.bitrate,
+            sampleRate: track.sampleRate,
+            channelCount: track.channelCount,
+            codec: track.codec,
+          ),
+        );
+      }
+    }
+
+    return tracks;
+  }
+
+  @override
+  Future<void> selectAudioTrack(int playerId, String trackId) {
+    return _playerWith(id: playerId).selectAudioTrack(trackId);
+  }
+
+  @override
+  bool isAudioTrackSupportAvailable() {
+    // Android with ExoPlayer supports audio track selection
+    return true;
+  }
+
+  @override
+  Future<List<VideoTrack>> getVideoTracks(int playerId) async {
+    final NativeVideoTrackData nativeData = await _playerWith(id: playerId).getVideoTracks();
+    final tracks = <VideoTrack>[];
+
+    // Convert ExoPlayer tracks to VideoTrack
+    if (nativeData.exoPlayerTracks != null) {
+      for (final ExoPlayerVideoTrackData track in nativeData.exoPlayerTracks!) {
+        // Construct a string ID from groupIndex and trackIndex for compatibility
+        final trackId = '${track.groupIndex}_${track.trackIndex}';
+        // Generate label from resolution if not provided
+        final String? label =
+            track.label ??
+            (track.width != null && track.height != null ? '${track.height}p' : null);
+        tracks.add(
+          VideoTrack(
+            id: trackId,
+            isSelected: track.isSelected,
+            label: label,
+            bitrate: track.bitrate,
+            width: track.width,
+            height: track.height,
+            frameRate: track.frameRate,
+            codec: track.codec,
+          ),
+        );
+      }
+    }
+
+    return tracks;
+  }
+
+  @override
+  Future<void> selectVideoTrack(int playerId, VideoTrack? track) {
+    return _playerWith(id: playerId).selectVideoTrack(track);
+  }
+
+  @override
+  bool isVideoTrackSupportAvailable() {
+    // Android with ExoPlayer supports video track selection
+    return true;
+  }
+
   _PlayerInstance _playerWith({required int id}) {
     final _PlayerInstance? player = _players[id];
     return player ?? (throw StateError('No active player with ID $id.'));
   }
 
-  PlatformVideoFormat? _platformVideoFormatFromVideoFormat(
-    VideoFormat? format,
-  ) {
+  PlatformVideoFormat? _platformVideoFormatFromVideoFormat(VideoFormat? format) {
     return switch (format) {
       VideoFormat.dash => PlatformVideoFormat.dash,
       VideoFormat.hls => PlatformVideoFormat.hls,
@@ -245,23 +319,27 @@ class _PlayerInstance {
   _PlayerInstance(
     this._api,
     this.viewState, {
-    required String eventChannelName,
+    required Stream<PlatformVideoEvent> videoEventStream,
   }) {
-    _eventChannel = EventChannel(eventChannelName);
-    _eventSubscription = _eventChannel.receiveBroadcastStream().listen(
+    _eventSubscription = videoEventStream.listen(
       _onStreamEvent,
       onError: (Object e) {
+        _setBuffering(false);
         _eventStreamController.addError(e);
       },
     );
   }
 
   final VideoPlayerInstanceApi _api;
-  late final EventChannel _eventChannel;
-  final StreamController<VideoEvent> _eventStreamController =
-      StreamController<VideoEvent>();
+  final StreamController<VideoEvent> _eventStreamController = StreamController<VideoEvent>();
   late final StreamSubscription<dynamic> _eventSubscription;
+  bool _isDisposed = false;
+  Timer? _bufferPollingTimer;
   int _lastBufferPosition = -1;
+  bool _isBuffering = false;
+  Completer<void>? _audioTrackSelectionCompleter;
+  Completer<void>? _videoTrackSelectionCompleter;
+  String? _expectedVideoTrackId;
 
   final VideoPlayerViewState viewState;
 
@@ -290,30 +368,153 @@ class _PlayerInstance {
   }
 
   Future<Duration> getPosition() async {
-    final PlaybackState state = await _api.getPlaybackState();
-    // TODO(stuartmorgan): Move this logic. This is a workaround for the fact
-    //  that ExoPlayer doesn't have any way to observe buffer position
-    //  changes, so polling is required. To minimize platform channel overhead,
-    //  that's combined with getting the position, but this relies on the fact
-    //  that the app-facing package polls getPosition frequently, which makes
-    //  this fragile (for instance, as of writing, this won't be called while
-    //  the video is paused). It should instead be called on its own timer,
-    //  independent of higher-level package logic.
-    _updateBufferingState(state.bufferPosition);
-    return Duration(milliseconds: state.playPosition);
+    return Duration(milliseconds: await _api.getCurrentPosition());
   }
 
   Stream<VideoEvent> videoEvents() {
     return _eventStreamController.stream;
   }
 
+  Future<NativeAudioTrackData> getAudioTracks() {
+    return _api.getAudioTracks();
+  }
+
+  Future<void> selectAudioTrack(String trackId) async {
+    // Parse the trackId to get groupIndex and trackIndex
+    final List<String> parts = trackId.split('_');
+    if (parts.length != 2) {
+      throw ArgumentError(
+        'Invalid trackId format: "$trackId". Expected format: "groupIndex_trackIndex"',
+      );
+    }
+
+    final int groupIndex = int.parse(parts[0]);
+    final int trackIndex = int.parse(parts[1]);
+
+    // Create a completer to wait for the track selection to complete
+    _audioTrackSelectionCompleter = Completer<void>();
+
+    try {
+      await _api.selectAudioTrack(groupIndex, trackIndex);
+
+      // Wait for the onTracksChanged event from ExoPlayer with a timeout
+      await _audioTrackSelectionCompleter!.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          // If we timeout, just continue - the track may still have been selected
+          // This is a fallback in case the event doesn't arrive for some reason
+        },
+      );
+    } finally {
+      _audioTrackSelectionCompleter = null;
+    }
+  }
+
+  Future<NativeVideoTrackData> getVideoTracks() {
+    return _api.getVideoTracks();
+  }
+
+  Future<void> selectVideoTrack(VideoTrack? track) async {
+    if (track == null) {
+      // Auto/adaptive quality. Clearing the override has no single
+      // deterministic "selected track" to wait for, and the resulting
+      // VideoTrackChangedEvent reports whatever concrete track the adaptive
+      // selector happens to pick. Waiting for "the next" event would race with
+      // events still in flight from a prior selectVideoTrack(track) call and
+      // complete this future on the wrong event. So just clear the override
+      // and return.
+      await _api.enableAutoVideoQuality();
+      return;
+    }
+
+    // Explicit selection. Wait for the ExoPlayer event reporting this exact
+    // track id. Use local variables for the per-call state, then publish them
+    // to the shared fields. The cleanup in `finally` only resets the shared
+    // fields if they still reference *this* call's state — so a newer
+    // concurrent selectVideoTrack call isn't clobbered when an older one
+    // returns.
+    final completer = Completer<void>();
+    final String expectedId = track.id;
+    _videoTrackSelectionCompleter = completer;
+    _expectedVideoTrackId = expectedId;
+
+    try {
+      final (int groupIndex, int trackIndex) = _parseAndroidTrackId(track.id);
+      await _api.selectVideoTrack(groupIndex, trackIndex);
+
+      // Wait for the onTracksChanged event from ExoPlayer with a timeout
+      await completer.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          debugPrint(
+            'Timed out waiting for video track selection event for track '
+            '"$expectedId".',
+          );
+        },
+      );
+    } finally {
+      if (identical(_videoTrackSelectionCompleter, completer)) {
+        _videoTrackSelectionCompleter = null;
+      }
+      if (_expectedVideoTrackId == expectedId) {
+        _expectedVideoTrackId = null;
+      }
+    }
+  }
+
+  // Keep this parser in sync with the Android ID emitters in
+  // ExoPlayerEventListener.findSelectedVideoTrackId and
+  // ExoPlayerEventListener.findSelectedAudioTrackId. Android track IDs use
+  // the "{groupIndex}_{trackIndex}" format.
+  (int, int) _parseAndroidTrackId(String trackId) {
+    final List<String> parts = trackId.split('_');
+    if (parts.length != 2) {
+      throw ArgumentError(
+        'Invalid track id format: "$trackId". Expected format: '
+        '"groupIndex_trackIndex"',
+      );
+    }
+
+    final int? groupIndex = int.tryParse(parts[0]);
+    final int? trackIndex = int.tryParse(parts[1]);
+    if (groupIndex == null || trackIndex == null) {
+      throw ArgumentError(
+        'Invalid track id format: "$trackId". Expected numeric groupIndex '
+        'and trackIndex in "groupIndex_trackIndex".',
+      );
+    }
+
+    return (groupIndex, trackIndex);
+  }
+
   Future<void> dispose() async {
+    _isDisposed = true;
+    _bufferPollingTimer?.cancel();
     await _eventSubscription.cancel();
+  }
+
+  void _setBuffering(bool buffering) {
+    if (buffering != _isBuffering) {
+      _isBuffering = buffering;
+
+      _eventStreamController.add(
+        VideoEvent(
+          eventType: buffering ? VideoEventType.bufferingStart : VideoEventType.bufferingEnd,
+        ),
+      );
+      // Trigger an extra buffer position check, so that clients have an
+      // accurate reporting of the current buffering state.
+      _api.getBufferedPosition().then((int position) {
+        if (!_isDisposed) {
+          _updateBufferPosition(position);
+        }
+      });
+    }
   }
 
   /// Sends a buffering update if the buffer position has changed since the
   /// last check.
-  void _updateBufferingState(int bufferPosition) {
+  void _updateBufferPosition(int bufferPosition) {
     if (bufferPosition != _lastBufferPosition) {
       _lastBufferPosition = bufferPosition;
       _eventStreamController.add(
@@ -325,39 +526,80 @@ class _PlayerInstance {
     }
   }
 
-  void _onStreamEvent(dynamic event) {
-    final Map<dynamic, dynamic> map = event as Map<dynamic, dynamic>;
-    _eventStreamController.add(switch (map['event']) {
-      'initialized' => VideoEvent(
-        eventType: VideoEventType.initialized,
-        duration: Duration(milliseconds: map['duration'] as int),
-        size: Size(
-          (map['width'] as num?)?.toDouble() ?? 0.0,
-          (map['height'] as num?)?.toDouble() ?? 0.0,
-        ),
-        rotationCorrection: map['rotationCorrection'] as int? ?? 0,
-      ),
-      'completed' => VideoEvent(eventType: VideoEventType.completed),
-      'bufferingUpdate' => VideoEvent(
-        eventType: VideoEventType.bufferingUpdate,
-        buffered: _bufferRangeForPosition(map['position'] as int),
-      ),
-      'bufferingStart' => VideoEvent(eventType: VideoEventType.bufferingStart),
-      'bufferingEnd' => VideoEvent(eventType: VideoEventType.bufferingEnd),
-      'isPlayingStateUpdate' => VideoEvent(
-        eventType: VideoEventType.isPlayingStateUpdate,
-        isPlaying: map['isPlaying'] as bool,
-      ),
-      _ => VideoEvent(eventType: VideoEventType.unknown),
-    });
+  void _onStreamEvent(PlatformVideoEvent event) {
+    switch (event) {
+      case InitializationEvent _:
+        _eventStreamController.add(
+          VideoEvent(
+            eventType: VideoEventType.initialized,
+            duration: Duration(milliseconds: event.duration),
+            size: Size(event.width.toDouble(), event.height.toDouble()),
+            rotationCorrection: event.rotationCorrection,
+          ),
+        );
+
+        // Start polling for buffer position, since there is no buffer position
+        // event to listen to.
+        _bufferPollingTimer = Timer.periodic(const Duration(seconds: 1), (Timer timer) async {
+          final int position = await _api.getBufferedPosition();
+          if (!_isDisposed) {
+            _updateBufferPosition(position);
+          }
+        });
+      case IsPlayingStateEvent _:
+        _eventStreamController.add(
+          VideoEvent(eventType: VideoEventType.isPlayingStateUpdate, isPlaying: event.isPlaying),
+        );
+      case PlaybackStateChangeEvent _:
+        switch (event.state) {
+          case PlatformPlaybackState.idle:
+            // This is currently only used for buffering below.
+            break;
+          case PlatformPlaybackState.buffering:
+            _setBuffering(true);
+          case PlatformPlaybackState.ready:
+            // On the Dart side, this is only used for buffering below. On the
+            // native side it drives the 'initialized' event; that can't
+            // currently be moved here since gathering the initialization state
+            // should be synchronous with the state change.
+            break;
+          case PlatformPlaybackState.ended:
+            _eventStreamController.add(VideoEvent(eventType: VideoEventType.completed));
+          case PlatformPlaybackState.unknown:
+            // Ignore unknown states. This isn't an error since the media
+            // framework could add new states in the future.
+            break;
+        }
+        // Any state other than buffering should end the buffering state.
+        if (event.state != PlatformPlaybackState.buffering) {
+          _setBuffering(false);
+        }
+      case AudioTrackChangedEvent _:
+        // Complete the audio track selection completer if it exists
+        // This signals that the track selection has completed
+        if (_audioTrackSelectionCompleter != null && !_audioTrackSelectionCompleter!.isCompleted) {
+          _audioTrackSelectionCompleter!.complete();
+        }
+      case VideoTrackChangedEvent _:
+        // Complete the video track selection completer only if:
+        // 1. A completer exists (we're waiting for an explicit selection)
+        // 2. The completer hasn't already completed
+        // 3. The reported track ID matches the one we're waiting for, so an
+        //    event from an unrelated/earlier selection can't complete us.
+        // Auto/adaptive selections (selectVideoTrack(null)) don't register a
+        // completer, so they are never matched here.
+        if (_videoTrackSelectionCompleter != null &&
+            !_videoTrackSelectionCompleter!.isCompleted &&
+            event.selectedTrackId == _expectedVideoTrackId) {
+          _videoTrackSelectionCompleter!.complete();
+        }
+    }
   }
 
   // Turns a single buffer position, which is what ExoPlayer reports, into the
   // DurationRange array expected by [VideoEventType.bufferingUpdate].
   List<DurationRange> _bufferRangeForPosition(int milliseconds) {
-    return <DurationRange>[
-      DurationRange(Duration.zero, Duration(milliseconds: milliseconds)),
-    ];
+    return <DurationRange>[DurationRange(Duration.zero, Duration(milliseconds: milliseconds))];
   }
 }
 

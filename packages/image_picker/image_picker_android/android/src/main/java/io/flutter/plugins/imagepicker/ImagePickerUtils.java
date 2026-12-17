@@ -10,11 +10,13 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.ext.SdkExtensions;
 import android.provider.MediaStore;
-import androidx.activity.result.contract.ActivityResultContracts;
 import java.util.Arrays;
 
 final class ImagePickerUtils {
+  private static final int API_LEVEL_36 = 36;
+
   /** returns true, if permission present in manifest, otherwise false */
   private static boolean isPermissionPresentInManifest(Context context, String permissionName) {
     try {
@@ -67,14 +69,16 @@ final class ImagePickerUtils {
    */
   @SuppressLint({"NewApi", "ClassVerificationFailure"})
   static int getMaxItems() {
-    if (ActivityResultContracts.PickVisualMedia.isSystemPickerAvailable$activity_release()) {
+    if (Build.VERSION.SDK_INT >= 33
+        || (Build.VERSION.SDK_INT >= 30
+            && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2)) {
       return MediaStore.getPickImagesMaxLimit();
     } else {
       return Integer.MAX_VALUE;
     }
   }
 
-  static int getLimitFromOption(Messages.GeneralOptions generalOptions) {
+  static int getLimitFromOption(GeneralOptions generalOptions) {
     Long limit = generalOptions.getLimit();
     int effectiveLimit = getMaxItems();
 
@@ -83,5 +87,23 @@ final class ImagePickerUtils {
     }
 
     return effectiveLimit;
+  }
+
+  /**
+   * Returns whether gallery/media selection should use {@link
+   * androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia} (Android Photo
+   * Picker) instead of {@link android.content.Intent#ACTION_GET_CONTENT}.
+   *
+   * <p>On Android API 36+, {@code ACTION_GET_CONTENT} for images may be handled by the system photo
+   * picker's {@code PhotopickerGetContentActivity}. That path combined with {@code
+   * startActivityForResult} can return {@link android.app.Activity#RESULT_OK} without {@link
+   * android.content.Intent#getData()} or usable {@link android.content.ClipData}, so the plugin
+   * would complete with no paths. The {@code PickVisualMedia} contract uses the Activity Result API
+   * and receives URIs reliably.
+   *
+   * <p>See <a href="https://github.com/flutter/flutter/issues/182071">flutter/flutter#182071</a>.
+   */
+  static boolean effectiveUsePhotoPicker(boolean usePhotoPickerFromDart) {
+    return Build.VERSION.SDK_INT >= API_LEVEL_36 || usePhotoPickerFromDart;
   }
 }

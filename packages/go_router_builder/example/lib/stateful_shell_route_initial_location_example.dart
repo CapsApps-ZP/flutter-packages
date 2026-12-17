@@ -4,7 +4,7 @@
 
 // ignore_for_file: public_member_api_docs, unreachable_from_main
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 
 import 'separate_file_route.dart';
@@ -163,7 +163,9 @@ class NotificationsPageView extends StatelessWidget {
               Tab(
                 child: Text('Latest', style: TextStyle(color: Colors.black87)),
               ),
-              Tab(child: Text('Old', style: TextStyle(color: Colors.black87))),
+              Tab(
+                child: Text('Old', style: TextStyle(color: Colors.black87)),
+              ),
               Tab(
                 child: Text('Archive', style: TextStyle(color: Colors.black87)),
               ),
